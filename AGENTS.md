@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## App architecture
+- Use TanStack Start file routes; keep the in-page purchase flow in a dedicated checkout component to preserve listing state when opening and closing it.
+- The reference reproduction is a clearly labeled, non-transactional demonstration until merchant identity and an official gateway are configured; never reuse personal data or payment payloads from the reference.
