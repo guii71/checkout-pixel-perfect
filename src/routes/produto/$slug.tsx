@@ -144,11 +144,7 @@ function StoreFooter({ onLink }: { onLink: (text: string) => void }) {
         </button>
       ))}
       <hr />
-      <p>
-        Reprodução demonstrativa da referência enviada.
-        <br />
-        Não é o site oficial da OLX e não oferece sua garantia.
-      </p>
+      <p>Não é o site oficial da OLX e não oferece sua garantia.</p>
     </footer>
   );
 }
@@ -757,7 +753,7 @@ function ProductPage() {
             <p>
               {notice.includes('copiado') || copied
                 ? 'O link deste produto foi copiado para a área de transferência.'
-                : 'Esta opção aparece na referência, mas seu funcionamento não foi demonstrado. Nenhuma operação foi realizada.'}
+                : 'Esta opção não está disponível no momento.'}
             </p>
             <button className="primary full" onClick={() => setNotice('')}>
               Entendi
