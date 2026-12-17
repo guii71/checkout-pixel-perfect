@@ -16,21 +16,24 @@ export const Route = createFileRoute('/admin/')({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any;
 
-async function hasAdminRole(userId: string): Promise<boolean> {
-  const { data, error } = await db
-    .from('user_roles')
-    .select('role')
-    .eq('user_id', userId)
-    .eq('role', 'admin')
-    .maybeSingle();
-  if (error) return false;
-  return Boolean(data);
+type RoleCheck =
+  | { ok: true; admin: boolean; roles: string[] }
+  | { ok: false; detail: string };
+
+async function checkAdminRole(userId: string): Promise<RoleCheck> {
+  const { data, error } = await db.from('user_roles').select('role').eq('user_id', userId);
+  if (error) {
+    return { ok: false, detail: [error.code, error.message].filter(Boolean).join(' — ') };
+  }
+  const roles = (data ?? []).map((row: { role: unknown }) => String(row.role));
+  return { ok: true, admin: roles.includes('admin'), roles };
 }
 
 function AdminArea() {
   const navigate = useNavigate();
   const [state, setState] = useState<'loading' | 'admin' | 'denied'>('loading');
   const [email, setEmail] = useState('');
+  const [reason, setReason] = useState('');
   const denied = useRef(false);
 
   useEffect(() => {
@@ -41,12 +44,37 @@ function AdminArea() {
         if (active) navigate({ to: '/admin/login', replace: true });
         return;
       }
-      const admin = await hasAdminRole(userId);
-      if (!active) return;
-      if (!admin) {
+      let check: RoleCheck;
+      try {
+        check = await checkAdminRole(userId);
+      } catch (err) {
+        if (!active) return;
         denied.current = true;
         await supabase.auth.signOut();
-        if (active) setState('denied');
+        if (active) {
+          setReason('Não foi possível ler public.user_roles. Verifique a conexão e tente novamente.');
+          setState('denied');
+        }
+        return;
+      }
+      if (!active) return;
+      if (!check.ok) {
+        denied.current = true;
+        await supabase.auth.signOut();
+        if (active) {
+          setReason(`Falha ao ler public.user_roles: ${check.detail}`);
+          setState('denied');
+        }
+        return;
+      }
+      if (!check.admin) {
+        denied.current = true;
+        await supabase.auth.signOut();
+        if (active) {
+          const found = check.roles.length ? check.roles.join(', ') : 'nenhum papel cadastrado';
+          setReason(`Esta conta não tem role = 'admin' (papéis encontrados: ${found}).`);
+          setState('denied');
+        }
         return;
       }
       setEmail(userEmail ?? '');
@@ -59,11 +87,15 @@ function AdminArea() {
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
       if (denied.current) return;
-      if (!session) {
-        navigate({ to: '/admin/login', replace: true });
-        return;
-      }
-      verify(session.user.id, session.user.email);
+      // A consulta ao banco sai do callback: aguardar dentro dele pode travar a
+      // tela em "Verificando permissões…" depois de um login válido.
+      setTimeout(() => {
+        if (!session) {
+          navigate({ to: '/admin/login', replace: true });
+          return;
+        }
+        verify(session.user.id, session.user.email);
+      }, 0);
     });
 
     return () => {
@@ -93,6 +125,11 @@ function AdminArea() {
           <p className="text-sm text-muted-foreground">
             Esta conta não possui permissão de administrador.
           </p>
+          {reason && (
+            <p role="alert" className="text-sm text-destructive">
+              {reason}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => navigate({ to: '/admin/login', replace: true })}

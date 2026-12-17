@@ -16,15 +16,29 @@ export const Route = createFileRoute('/admin/login')({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any;
 
-async function hasAdminRole(userId: string): Promise<boolean> {
-  const { data, error } = await db
-    .from('user_roles')
-    .select('role')
-    .eq('user_id', userId)
-    .eq('role', 'admin')
-    .maybeSingle();
-  if (error) throw error;
-  return Boolean(data);
+type RoleCheck =
+  | { ok: true; admin: boolean; roles: string[] }
+  | { ok: false; detail: string };
+
+/**
+ * Lê TODOS os papéis da conta. Antes isto usava maybeSingle(), que devolve erro
+ * quando a conta tem mais de um papel — e esse erro era tratado como "falha ao
+ * verificar permissão", encerrando o login mesmo para quem é admin.
+ */
+async function checkAdminRole(userId: string): Promise<RoleCheck> {
+  const { data, error } = await db.from('user_roles').select('role').eq('user_id', userId);
+  if (error) {
+    return { ok: false, detail: [error.code, error.message].filter(Boolean).join(' — ') };
+  }
+  const roles = (data ?? []).map((row: { role: unknown }) => String(row.role));
+  return { ok: true, admin: roles.includes('admin'), roles };
+}
+
+function describe(err: unknown): string {
+  if (!err) return 'erro desconhecido';
+  if (typeof err === 'string') return err;
+  const e = err as { code?: string; message?: string; status?: number };
+  return [e.code, e.status ? `HTTP ${e.status}` : '', e.message].filter(Boolean).join(' — ') || 'erro desconhecido';
 }
 
 function AdminLogin() {
@@ -42,15 +56,17 @@ function AdminLogin() {
         const { data, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         const user = data.session?.user;
-        if (user && (await hasAdminRole(user.id))) {
-          if (active) navigate({ to: '/admin', replace: true });
-          return;
+        if (user) {
+          const check = await checkAdminRole(user.id);
+          if (check.ok && check.admin) {
+            if (active) navigate({ to: '/admin', replace: true });
+            return;
+          }
         }
-      } catch {
-        // Falha ao restaurar a sessão ou ler o papel: libera o formulário para novo login.
+      } catch (err) {
+        // Etapa 1: falha ao restaurar a sessão. Não bloqueia o formulário.
+        if (active) setError(`Etapa 1 — não foi possível restaurar a sessão: ${describe(err)}`);
       } finally {
-        // Sem este finally, qualquer erro aqui deixava 'checking' em true e o botão
-        // ficava desabilitado para sempre, sem mensagem nenhuma na tela.
         if (active) setChecking(false);
       }
     })();
@@ -76,33 +92,80 @@ function AdminLogin() {
 
     setLoading(true);
     try {
-      const { data, error: authError } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
-      if (authError || !data.user) {
-        setError('E-mail ou senha inválidos.');
-        return;
-      }
-
-      let admin = false;
+      // Etapa 2: o Supabase recebe o e-mail e a senha.
+      let userId = '';
       try {
-        admin = await hasAdminRole(data.user.id);
-      } catch {
-        await supabase.auth.signOut();
-        setError('Não foi possível verificar a permissão desta conta. Tente novamente.');
+        const { data, error: authError } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
+        if (authError) {
+          setError(`Etapa 2 — o Supabase recusou o login (e-mail ou senha): ${describe(authError)}`);
+          return;
+        }
+        if (!data?.user) {
+          setError('Etapa 2 — o Supabase não devolveu o usuário para este e-mail.');
+          return;
+        }
+        userId = data.user.id;
+      } catch (err) {
+        setError(`Etapa 2 — a chamada de login não chegou ao Supabase: ${describe(err)}`);
         return;
       }
 
-      if (!admin) {
-        await supabase.auth.signOut();
-        setError('Acesso negado: esta conta não possui permissão de administrador.');
+      // Etapa 3: a sessão precisa existir de fato.
+      try {
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!sessionData.session) {
+          setError('Etapa 3 — a senha foi aceita, mas nenhuma sessão foi criada. Tente novamente.');
+          return;
+        }
+      } catch (err) {
+        setError(`Etapa 3 — falha ao confirmar a sessão: ${describe(err)}`);
         return;
       }
 
-      navigate({ to: '/admin', replace: true });
-    } catch {
-      setError('Não foi possível conectar ao servidor de autenticação. Verifique sua conexão e tente novamente.');
+      // Etapa 4: a conta precisa ter role = 'admin' em public.user_roles.
+      let check: RoleCheck;
+      try {
+        check = await checkAdminRole(userId);
+      } catch (err) {
+        await supabase.auth.signOut();
+        setError(`Etapa 4 — a consulta a public.user_roles falhou: ${describe(err)}`);
+        return;
+      }
+      if (!check.ok) {
+        await supabase.auth.signOut();
+        setError(`Etapa 4 — a consulta a public.user_roles falhou: ${check.detail}`);
+        return;
+      }
+      if (!check.admin) {
+        await supabase.auth.signOut();
+        const found = check.roles.length ? check.roles.join(', ') : 'nenhum papel cadastrado';
+        setError(`Etapa 4 — acesso negado: esta conta não tem role = 'admin' (papéis encontrados: ${found}).`);
+        return;
+      }
+
+      // Etapa 5: redirecionamento para o painel.
+      try {
+        await navigate({ to: '/admin', replace: true });
+      } catch (err) {
+        setError(`Etapa 5 — autenticado, mas o redirecionamento para /admin falhou: ${describe(err)}`);
+      }
+      // Segurança contra navegação silenciosa: só redireciona se ainda estiver na tela de login,
+      // e apenas uma vez por sessão de navegador, para não criar laço.
+      const flag = 'admin-login-fallback';
+      setTimeout(() => {
+        if (!window.location.pathname.startsWith('/admin/login')) return;
+        try {
+          if (sessionStorage.getItem(flag)) return;
+          sessionStorage.setItem(flag, '1');
+        } catch {
+          return;
+        }
+        window.location.assign('/admin');
+      }, 1200);
     } finally {
       setLoading(false);
     }
@@ -153,8 +216,11 @@ function AdminLogin() {
           disabled={loading}
           className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
         >
-          {loading ? 'Entrando…' : checking ? 'Entrar' : 'Entrar'}
+          {loading ? 'Entrando…' : 'Entrar'}
         </button>
+        {checking && (
+          <p className="text-center text-xs text-muted-foreground">Verificando sessão existente…</p>
+        )}
       </form>
     </main>
   );
