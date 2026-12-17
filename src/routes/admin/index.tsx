@@ -5,6 +5,8 @@ import {
   emptyForm,
   formToPayload,
   formatBRL,
+  nextUniqueSlug,
+  productPath,
   productToForm,
   slugify,
   type ProductForm,
@@ -185,6 +187,20 @@ async function uploadProductImage(
   }
 
   return url;
+}
+
+function isDuplicateSlugError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string; details?: string } | null;
+  const text = `${e?.code ?? ''} ${e?.message ?? ''} ${e?.details ?? ''}`.toLowerCase();
+  return (
+    text.includes('23505') ||
+    (text.includes('slug') && (text.includes('duplicate') || text.includes('unique')))
+  );
+}
+
+function productLink(slug: string): string {
+  if (typeof window === 'undefined') return productPath(slug);
+  return `${window.location.origin}${productPath(slug)}`;
 }
 
 function AdminArea() {
@@ -719,10 +735,24 @@ function ProductsPanel() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingImage[]>([]);
+  const [slugLocked, setSlugLocked] = useState(false);
 
   function clearPending() {
     pending.forEach((item) => URL.revokeObjectURL(item.previewUrl));
     setPending([]);
+  }
+
+  async function copyProductLink(slug: string) {
+    const link = productLink(slug);
+    try {
+      await navigator.clipboard.writeText(link);
+      setMessage({ type: 'success', text: 'Link do produto copiado.' });
+    } catch {
+      setMessage({
+        type: 'error',
+        text: `Não foi possível copiar automaticamente. Copie manualmente: ${link}`,
+      });
+    }
   }
 
   const load = useCallback(async () => {
@@ -758,6 +788,7 @@ function ProductsPanel() {
     clearPending();
     setEditingId(null);
     setForm(emptyForm);
+    setSlugLocked(false);
     setShowForm(true);
     setMessage(null);
   }
@@ -766,6 +797,8 @@ function ProductsPanel() {
     clearPending();
     setEditingId(product.id);
     setForm(productToForm(product));
+    // Slug permanente: produto já publicado mantém o endereço, mesmo que o nome mude.
+    setSlugLocked(Boolean(product.active || product.published_at));
     setShowForm(true);
     setMessage(null);
   }
@@ -773,8 +806,8 @@ function ProductsPanel() {
   function update<K extends keyof ProductForm>(key: K, value: ProductForm[K]) {
     setForm((current) => {
       const next = { ...current, [key]: value };
-      // Slug provisório: só é sugerido enquanto o produto não foi publicado e não há slug salvo.
-      if (key === 'title' && !current.slug && !current.active) {
+      // Sugestão automática: só enquanto o produto não foi publicado e não há slug definido.
+      if (key === 'title' && !slugLocked && !current.slug) {
         next.slug = slugify(String(value));
       }
       return next;
@@ -793,10 +826,45 @@ function ProductsPanel() {
       return;
     }
 
+    // Slug: preservado quando o produto já foi publicado; nos demais casos é gerado
+    // a partir do nome e ajustado para ser único entre os produtos cadastrados.
+    const lockedSlug =
+      slugLocked && editingId ? (form.slug.trim() || current?.slug?.trim() || '') : '';
+    const cleanBase = slugify(lockedSlug || form.slug.trim() || form.title);
+    if (!cleanBase) {
+      setMessage({
+        type: 'error',
+        text: 'Não foi possível gerar o slug: informe um nome com letras ou números.',
+      });
+      return;
+    }
+
     setSaving(true);
     try {
       let slugSaved = true;
-      let payload: ProductPayload = built.payload;
+      let payload: ProductPayload = { ...built.payload, slug: cleanBase };
+
+      if (!lockedSlug) {
+        const { data: slugRows, error: slugError } = await withTimeout(
+          db.from('products').select('id, slug'),
+          15000,
+          'verificação de slug único',
+        );
+        if (slugError && !isMissingSlugColumn(slugError)) {
+          setMessage({
+            type: 'error',
+            text: `Não foi possível verificar se o slug é único: ${describe(slugError)}`,
+          });
+          return;
+        }
+        if (!slugError) {
+          const taken = (slugRows ?? [])
+            .filter((row: { id: string }) => row.id !== editingId)
+            .map((row: { slug: unknown }) => String(row.slug ?? ''));
+          payload = { ...payload, slug: nextUniqueSlug(cleanBase, taken) };
+        }
+      }
+
       let result = editingId
         ? await db.from('products').update(payload).eq('id', editingId).select().single()
         : await db.from('products').insert(payload).select().single();
@@ -814,7 +882,9 @@ function ProductsPanel() {
       if (result.error) {
         setMessage({
           type: 'error',
-          text: `Não foi possível salvar o produto: ${describe(result.error)}`,
+          text: isDuplicateSlugError(result.error)
+            ? 'Já existe um produto com este slug. Altere o nome ou o slug e salve novamente.'
+            : `Não foi possível salvar o produto: ${describe(result.error)}`,
         });
         return;
       }
@@ -897,12 +967,14 @@ function ProductsPanel() {
 
       setShowForm(false);
       setEditingId(null);
-      setMessage({
-        type: 'success',
-        text: slugSaved
-          ? 'Produto salvo com sucesso.'
-          : 'Produto salvo com sucesso. O slug não foi gravado porque a coluna slug ainda não existe em public.products.',
-      });
+      if (slugSaved) {
+        setMessage({ type: 'success', text: 'Produto salvo com sucesso.' });
+      } else {
+        setMessage({
+          type: 'error',
+          text: 'Produto salvo, mas o slug NÃO foi gravado: a coluna public.products.slug ainda não existe no banco. Autorize a migration complementar para ativar os links individuais.',
+        });
+      }
       await load();
     } catch (err) {
       setMessage({ type: 'error', text: `Não foi possível salvar o produto: ${describe(err)}` });
@@ -1095,17 +1167,36 @@ function ProductsPanel() {
             </label>
           </div>
 
-          <label className="block space-y-1 text-sm text-foreground">
-            <span>Slug (endereço futuro do produto)</span>
-            <input
-              className={fieldClass}
-              value={form.slug}
-              onChange={(e) => update('slug', e.target.value)}
-            />
-            <span className="text-xs text-muted-foreground">
-              Gerado a partir do nome deste produto. Depois de publicado, não muda.
-            </span>
-          </label>
+          <div className="space-y-1">
+            <label className="block space-y-1 text-sm text-foreground">
+              <span>Slug (endereço individual do produto)</span>
+              <input
+                className={fieldClass}
+                value={form.slug}
+                disabled={slugLocked}
+                onChange={(e) => update('slug', e.target.value)}
+              />
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {slugLocked
+                ? 'Este produto já foi publicado: o slug é permanente e não muda, mesmo que o nome seja alterado.'
+                : 'Gerado a partir do nome deste produto. Se já existir, um sufixo numérico é acrescentado automaticamente.'}
+            </p>
+            {form.slug.trim() && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="break-all text-xs text-muted-foreground">
+                  Link: {productLink(slugify(form.slug.trim() || form.title))}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyProductLink(slugify(form.slug.trim() || form.title))}
+                  className={smallButton}
+                >
+                  Copiar link
+                </button>
+              </div>
+            )}
+          </div>
 
           <label className="flex items-center gap-2 text-sm text-foreground">
             <input
@@ -1186,10 +1277,27 @@ function ProductsPanel() {
                   <p className="text-xs text-muted-foreground">
                     {product.active ? 'Publicado' : 'Rascunho'} ·{' '}
                     {product.available ? 'Disponível' : 'Indisponível'}
-                    {product.slug ? ` · /produto/${product.slug}` : ''}
                   </p>
+                  {product.slug ? (
+                    <p className="break-all text-xs text-muted-foreground">
+                      Link: {productLink(product.slug)}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Sem slug salvo — salve o produto para gerar o link individual.
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {product.slug && (
+                    <button
+                      type="button"
+                      onClick={() => copyProductLink(product.slug as string)}
+                      className="rounded-md border border-input px-3 py-1 text-sm text-foreground transition-colors hover:bg-accent"
+                    >
+                      Copiar link
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openEdit(product)}

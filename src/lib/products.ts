@@ -80,6 +80,23 @@ export function slugify(value: string): string {
     .slice(0, 80);
 }
 
+export function productPath(slug: string): string {
+  return `/produto/${slug}`;
+}
+
+/** Gera um slug livre a partir da lista de slugs já usados. */
+export function nextUniqueSlug(base: string, taken: Iterable<string>): string {
+  const used = new Set(Array.from(taken, (value) => String(value ?? '').toLowerCase()));
+  const clean = slugify(base);
+  if (!clean) return '';
+  if (!used.has(clean)) return clean;
+  for (let suffix = 2; suffix <= 500; suffix += 1) {
+    const candidate = `${clean}-${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `${clean}-${Date.now().toString(36)}`;
+}
+
 export function formatBRL(cents: number): string {
   return ((cents || 0) / 100).toLocaleString('pt-BR', {
     style: 'currency',
