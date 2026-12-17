@@ -81,16 +81,17 @@ async function readSession(): Promise<{
   error: unknown;
 }> {
   let lastError: unknown = null;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  // No máximo 2 leituras curtas: três leituras de 8s somavam mais de 24s antes de decidir.
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       const { data, error } = await withTimeout(
         supabase.auth.getSession(),
-        8000,
+        5000,
         'leitura da sessão',
       );
       if (error) throw error;
       if (data.session) return { session: data.session, error: null };
-      if (attempt < 3) await delay(400);
+      if (attempt < 2) await delay(300);
     } catch (err) {
       lastError = err;
       break;
@@ -280,15 +281,20 @@ function AdminArea() {
       await verify(session?.user?.id, session?.user?.email);
     })();
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
+    let lastEventUser: string | null = null;
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       if (denied.current) return;
-      // A consulta ao banco sai do callback: aguardar dentro dele pode travar a
-      // tela em "Verificando permissões…" depois de um login válido.
+      // Só reage a mudanças reais de sessão: renovações de token e eventos repetidos
+      // disparavam uma nova consulta a public.user_roles a cada ciclo.
+      if (event !== 'SIGNED_IN' && event !== 'SIGNED_OUT' && event !== 'USER_UPDATED') return;
       setTimeout(() => {
         if (!session) {
+          lastEventUser = null;
           navigate({ to: '/admin/login', replace: true });
           return;
         }
+        if (lastEventUser === session.user.id) return;
+        lastEventUser = session.user.id;
         verify(session.user.id, session.user.email);
       }, 0);
     });

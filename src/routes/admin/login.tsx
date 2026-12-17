@@ -50,7 +50,7 @@ function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Pro
 async function checkAdminRole(userId: string): Promise<RoleCheck> {
   const { data, error } = await withTimeout(
     db.from('user_roles').select('role').eq('user_id', userId),
-    10000,
+    6000,
     'leitura de public.user_roles',
   );
   if (error) {
@@ -96,8 +96,21 @@ function AdminLogin() {
         const user = data.session?.user;
         if (user) {
           const check = await checkAdminRole(user.id);
-          if (check.ok && check.admin) {
-            if (active) navigate({ to: '/admin', replace: true });
+          // Redireciona no máximo uma vez por sessão do navegador: sem esta trava, /admin e
+          // /admin/login trocavam de tela em laço e cada volta repetia a leitura do papel.
+          let already = false;
+          try {
+            already = sessionStorage.getItem('admin-login-redirected') === '1';
+          } catch {
+            already = false;
+          }
+          if (check.ok && check.admin && active && !already) {
+            try {
+              sessionStorage.setItem('admin-login-redirected', '1');
+            } catch {
+              // sem storage disponível: segue com a navegação única
+            }
+            navigate({ to: '/admin', replace: true });
             return;
           }
         }
@@ -137,7 +150,7 @@ function AdminLogin() {
       try {
         const { data, error: authError } = await withTimeout(
           supabase.auth.signInWithPassword({ email: trimmedEmail, password }),
-          15000,
+          8000,
           'signInWithPassword',
         );
         if (authError) {
@@ -211,17 +224,8 @@ function AdminLogin() {
     }
     // Segurança contra navegação silenciosa: só redireciona se ainda estiver na tela de login,
     // e apenas uma vez por sessão de navegador, para não criar laço.
-    const flag = 'admin-login-fallback';
-    setTimeout(() => {
-      if (!window.location.pathname.startsWith('/admin/login')) return;
-      try {
-        if (sessionStorage.getItem(flag)) return;
-        sessionStorage.setItem(flag, '1');
-      } catch {
-        return;
-      }
-      window.location.assign('/admin');
-    }, 1200);
+    // Sem recarregamento automático da página: ele reiniciava a verificação de sessão e
+    // podia provocar novas tentativas de autenticação, alongando o login por minutos.
   }
 
   return (
