@@ -736,6 +736,8 @@ function ProductsPanel() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingImage[]>([]);
   const [slugLocked, setSlugLocked] = useState(false);
+  // A geração automática de slug para produtos antigos roda uma única vez por montagem da tela.
+  const slugBackfillDone = useRef(false);
 
   function clearPending() {
     pending.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -772,7 +774,52 @@ function ProductsPanel() {
         setProducts([]);
         return;
       }
-      setProducts((data ?? []) as ProductRow[]);
+      const rows = (data ?? []) as ProductRow[];
+      const missingSlug = rows.filter((row) => !String(row.slug ?? '').trim());
+
+      // Produtos antigos cadastrados antes da coluna slug: gera um slug único a partir
+      // do nome e grava em public.products.slug, sem tocar nos slugs já existentes.
+      if (missingSlug.length > 0 && !slugBackfillDone.current) {
+        slugBackfillDone.current = true;
+        const used = new Set(
+          rows
+            .map((row) => String(row.slug ?? '').trim().toLowerCase())
+            .filter(Boolean),
+        );
+        let saved = 0;
+        let lastError = '';
+        for (const row of missingSlug) {
+          const slug = nextUniqueSlug(row.title ?? '', used);
+          if (!slug) continue;
+          used.add(slug.toLowerCase());
+          try {
+            const { error: slugError } = await withTimeout(
+              db.from('products').update({ slug }).eq('id', row.id),
+              15000,
+              'gravação do slug em public.products',
+            );
+            if (slugError) throw slugError;
+            row.slug = slug;
+            saved += 1;
+          } catch (err) {
+            lastError = describe(err);
+          }
+        }
+        if (saved > 0) {
+          setMessage({
+            type: 'success',
+            text: `Slug gerado automaticamente para ${saved} produto(s).`,
+          });
+        }
+        if (lastError) {
+          setMessage({
+            type: 'error',
+            text: `Não foi possível salvar o slug de alguns produtos: ${lastError}`,
+          });
+        }
+      }
+
+      setProducts(rows);
     } catch (err) {
       setMessage({ type: 'error', text: `Não foi possível carregar os produtos: ${describe(err)}` });
     } finally {
@@ -796,7 +843,16 @@ function ProductsPanel() {
   function openEdit(product: ProductRow) {
     clearPending();
     setEditingId(product.id);
-    setForm(productToForm(product));
+    // Slug existente é preservado; produto antigo sem slug já abre com um slug único
+    // gerado a partir do próprio nome, com o link individual visível no formulário.
+    const existingSlug = String(product.slug ?? '').trim();
+    const takenSlugs = products
+      .filter((item) => item.id !== product.id)
+      .map((item) => String(item.slug ?? ''));
+    setForm({
+      ...productToForm(product),
+      slug: existingSlug || nextUniqueSlug(product.title ?? '', takenSlugs),
+    });
     // Slug permanente: produto já publicado mantém o endereço, mesmo que o nome mude.
     setSlugLocked(Boolean(product.active || product.published_at));
     setShowForm(true);
