@@ -742,6 +742,8 @@ function ProductsPanel() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingImage[]>([]);
   const [slugLocked, setSlugLocked] = useState(false);
+  // true quando o slug foi digitado à mão ou já existia no produto: o nome não pode mais sobrescrevê-lo.
+  const [slugTouched, setSlugTouched] = useState(false);
   // A geração automática de slug para produtos antigos roda uma única vez por montagem da tela.
   const slugBackfillDone = useRef(false);
 
@@ -842,6 +844,7 @@ function ProductsPanel() {
     setEditingId(null);
     setForm(emptyForm);
     setSlugLocked(false);
+    setSlugTouched(false);
     setShowForm(true);
     setMessage(null);
   }
@@ -861,15 +864,21 @@ function ProductsPanel() {
     });
     // Slug permanente: produto já publicado mantém o endereço, mesmo que o nome mude.
     setSlugLocked(Boolean(product.active || product.published_at));
+    // Produto que já tem slug salvo não pode ter o slug reescrito pelo nome.
+    setSlugTouched(Boolean(existingSlug));
     setShowForm(true);
     setMessage(null);
   }
 
   function update<K extends keyof ProductForm>(key: K, value: ProductForm[K]) {
+    // Edição manual do slug: a partir daqui o nome não sobrescreve mais o campo.
+    if (key === 'slug') setSlugTouched(true);
     setForm((current) => {
       const next = { ...current, [key]: value };
-      // Sugestão automática: só enquanto o produto não foi publicado e não há slug definido.
-      if (key === 'title' && !slugLocked && !current.slug) {
+      // Antes a condição "!current.slug" barrava a atualização depois da primeira letra:
+      // o slug ficava preso ao primeiro caractere digitado ("celular" → "c").
+      // Agora o slug acompanha o nome inteiro enquanto não for editado à mão.
+      if (key === 'title' && !slugLocked && !slugTouched) {
         next.slug = slugify(String(value));
       }
       return next;
