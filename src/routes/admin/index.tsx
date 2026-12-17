@@ -8,6 +8,7 @@ import {
   productToForm,
   slugify,
   type ProductForm,
+  type ProductImageRow,
   type ProductPayload,
   type ProductRow,
 } from '@/lib/products';
@@ -115,6 +116,76 @@ function isMissingSlugColumn(err: unknown): boolean {
 
 const fieldClass =
   'w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring';
+
+type PendingImage = { id: string; file: File; previewUrl: string };
+
+const smallButton =
+  'rounded-md border border-input px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50';
+
+function makeImageId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function storagePathFromUrl(url: string): string | null {
+  const marker = '/loja-imagens/';
+  const index = url.indexOf(marker);
+  if (index < 0) return null;
+  const path = url.slice(index + marker.length);
+  return path ? decodeURIComponent(path) : null;
+}
+
+/** Envia o arquivo para o bucket loja-imagens e registra a linha em public.product_images. */
+async function uploadProductImage(
+  productId: string,
+  file: File,
+  position: number,
+  isMain: boolean,
+) {
+  const extension =
+    (file.name.split('.').pop() ?? 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const path = `produtos/${productId}/${makeImageId()}.${extension}`;
+
+  const { error: uploadError } = await withTimeout(
+    supabase.storage.from('loja-imagens').upload(path, file, {
+      cacheControl: '3600',
+      upsert: false,
+      contentType: file.type || undefined,
+    }),
+    30000,
+    'upload para o bucket loja-imagens',
+  );
+  if (uploadError) throw uploadError;
+
+  const { data } = supabase.storage.from('loja-imagens').getPublicUrl(path);
+  const url = data.publicUrl;
+
+  const { error: insertError } = await withTimeout(
+    db.from('product_images').insert({
+      product_id: productId,
+      url,
+      alt_text: file.name,
+      position,
+      is_main: isMain,
+    }),
+    15000,
+    'gravação em public.product_images',
+  );
+  if (insertError) throw insertError;
+
+  if (isMain) {
+    const { error: productError } = await withTimeout(
+      db.from('products').update({ main_image_url: url }).eq('id', productId),
+      15000,
+      'atualização da imagem principal do produto',
+    );
+    if (productError) throw productError;
+  }
+
+  return url;
+}
 
 function AdminArea() {
   const navigate = useNavigate();
@@ -276,6 +347,367 @@ function AdminArea() {
   );
 }
 
+function ProductImagesField({
+  productId,
+  pending,
+  setPending,
+  onMessage,
+}: {
+  productId: string | null;
+  pending: PendingImage[];
+  setPending: React.Dispatch<React.SetStateAction<PendingImage[]>>;
+  onMessage: (message: Message) => void;
+}) {
+  const [images, setImages] = useState<ProductImageRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const loadImages = useCallback(async () => {
+    if (!productId) {
+      setImages([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await withTimeout(
+        db
+          .from('product_images')
+          .select('*')
+          .eq('product_id', productId)
+          .order('position', { ascending: true })
+          .order('created_at', { ascending: true }),
+        15000,
+        'leitura de public.product_images',
+      );
+      if (error) {
+        setLocalError(`Não foi possível carregar as imagens: ${describe(error)}`);
+        setImages([]);
+        return;
+      }
+      setImages((data ?? []) as ProductImageRow[]);
+    } catch (err) {
+      setLocalError(`Não foi possível carregar as imagens: ${describe(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [productId]);
+
+  useEffect(() => {
+    loadImages();
+  }, [loadImages]);
+
+  const total = images.length + pending.length;
+  const remaining = Math.max(0, 10 - total);
+
+  async function uploadNow(files: File[]) {
+    if (!productId) return;
+    setBusy(true);
+    setLocalError('');
+    let uploaded = 0;
+    try {
+      let position = images.length;
+      const hasMain = images.some((image) => image.is_main);
+      for (const file of files) {
+        await uploadProductImage(productId, file, position, !hasMain && uploaded === 0);
+        position += 1;
+        uploaded += 1;
+      }
+      onMessage({
+        type: 'success',
+        text: uploaded === 1 ? 'Imagem enviada.' : `${uploaded} imagens enviadas.`,
+      });
+    } catch (err) {
+      setLocalError(
+        uploaded > 0
+          ? `${uploaded} imagem(ns) enviada(s); a próxima falhou: ${describe(err)}`
+          : `Não foi possível enviar a imagem: ${describe(err)}`,
+      );
+    } finally {
+      await loadImages();
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  function handleFiles(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setLocalError('');
+    const files = Array.from(fileList);
+    const onlyImages = files.filter((file) => file.type.startsWith('image/'));
+    if (onlyImages.length !== files.length) {
+      setLocalError('Apenas arquivos de imagem são aceitos.');
+      return;
+    }
+    if (onlyImages.length > remaining) {
+      setLocalError(
+        `Limite de 10 imagens por produto: você ainda pode enviar ${remaining} imagem(ns).`,
+      );
+      return;
+    }
+    if (productId) {
+      void uploadNow(onlyImages);
+      return;
+    }
+    setPending((current) => [
+      ...current,
+      ...onlyImages.map((file) => ({
+        id: makeImageId(),
+        file,
+        previewUrl: URL.createObjectURL(file),
+      })),
+    ]);
+    if (inputRef.current) inputRef.current.value = '';
+  }
+
+  function removePending(id: string) {
+    setPending((current) => {
+      const target = current.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return current.filter((item) => item.id !== id);
+    });
+  }
+
+  function movePending(id: string, direction: -1 | 1) {
+    setPending((current) => {
+      const index = current.findIndex((item) => item.id === id);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  }
+
+  async function deleteImage(image: ProductImageRow) {
+    if (busy) return;
+    setBusy(true);
+    setLocalError('');
+    try {
+      const { error } = await withTimeout(
+        db.from('product_images').delete().eq('id', image.id),
+        15000,
+        'exclusão em public.product_images',
+      );
+      if (error) throw error;
+      const path = storagePathFromUrl(image.url);
+      if (path) {
+        try {
+          await supabase.storage.from('loja-imagens').remove([path]);
+        } catch {
+          // arquivo órfão no bucket não pode impedir a exclusão da imagem
+        }
+      }
+      onMessage({ type: 'success', text: 'Imagem excluída.' });
+    } catch (err) {
+      setLocalError(`Não foi possível excluir a imagem: ${describe(err)}`);
+    } finally {
+      await loadImages();
+      setBusy(false);
+    }
+  }
+
+  async function setMainImage(image: ProductImageRow) {
+    if (busy || !productId || image.is_main) return;
+    setBusy(true);
+    setLocalError('');
+    try {
+      const { error: clearError } = await withTimeout(
+        db.from('product_images').update({ is_main: false }).eq('product_id', productId),
+        15000,
+        'atualização de public.product_images',
+      );
+      if (clearError) throw clearError;
+      const { error: mainError } = await withTimeout(
+        db.from('product_images').update({ is_main: true }).eq('id', image.id),
+        15000,
+        'atualização de public.product_images',
+      );
+      if (mainError) throw mainError;
+      const { error: productError } = await withTimeout(
+        db.from('products').update({ main_image_url: image.url }).eq('id', productId),
+        15000,
+        'atualização da imagem principal do produto',
+      );
+      if (productError) throw productError;
+      onMessage({ type: 'success', text: 'Imagem principal definida.' });
+    } catch (err) {
+      setLocalError(`Não foi possível definir a imagem principal: ${describe(err)}`);
+    } finally {
+      await loadImages();
+      setBusy(false);
+    }
+  }
+
+  async function moveImage(image: ProductImageRow, direction: -1 | 1) {
+    if (busy) return;
+    const index = images.findIndex((item) => item.id === image.id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= images.length) return;
+    setBusy(true);
+    setLocalError('');
+    try {
+      const ordered = [...images];
+      const [moved] = ordered.splice(index, 1);
+      ordered.splice(target, 0, moved);
+      for (let position = 0; position < ordered.length; position += 1) {
+        if (ordered[position].position === position) continue;
+        const { error } = await withTimeout(
+          db.from('product_images').update({ position }).eq('id', ordered[position].id),
+          15000,
+          'reordenação em public.product_images',
+        );
+        if (error) throw error;
+      }
+    } catch (err) {
+      setLocalError(`Não foi possível alterar a ordem das imagens: ${describe(err)}`);
+    } finally {
+      await loadImages();
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-md border border-input p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-sm font-medium text-foreground">Imagens do produto</p>
+          <p className="text-xs text-muted-foreground">
+            {total} de 10 imagens usadas
+            {productId ? '' : ' · as imagens são enviadas depois de salvar o produto'}
+          </p>
+        </div>
+        <label className="cursor-pointer rounded-md border border-input px-3 py-1 text-sm text-foreground transition-colors hover:bg-accent">
+          <span>{busy ? 'Enviando…' : 'Enviar imagens'}</span>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            disabled={busy || remaining <= 0}
+            className="hidden"
+            onChange={(e) => handleFiles(e.target.files)}
+          />
+        </label>
+      </div>
+
+      {localError && (
+        <p role="alert" className="text-sm text-destructive">
+          {localError}
+        </p>
+      )}
+
+      {loading && <p className="text-sm text-muted-foreground">Carregando imagens…</p>}
+
+      {images.length > 0 && (
+        <ul className="grid gap-3 sm:grid-cols-2">
+          {images.map((image, index) => (
+            <li key={image.id} className="space-y-2 rounded-md border border-input p-2">
+              <img
+                src={image.url}
+                alt={image.alt_text ?? 'Imagem do produto'}
+                className="h-32 w-full rounded object-cover"
+              />
+              <p className="text-xs text-muted-foreground">
+                Posição {index + 1}
+                {image.is_main ? ' · Principal' : ''}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy || index === 0}
+                  onClick={() => moveImage(image, -1)}
+                  className={smallButton}
+                >
+                  Subir
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || index === images.length - 1}
+                  onClick={() => moveImage(image, 1)}
+                  className={smallButton}
+                >
+                  Descer
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || image.is_main}
+                  onClick={() => setMainImage(image)}
+                  className={smallButton}
+                >
+                  Definir principal
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => deleteImage(image)}
+                  className="rounded-md border border-input px-2 py-1 text-xs text-destructive transition-colors hover:bg-accent disabled:opacity-50"
+                >
+                  Excluir
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {pending.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            Imagens pendentes: serão enviadas ao salvar o produto. A primeira vira a principal se o
+            produto ainda não tiver uma.
+          </p>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {pending.map((item, index) => (
+              <li key={item.id} className="space-y-2 rounded-md border border-dashed border-input p-2">
+                <img
+                  src={item.previewUrl}
+                  alt={item.file.name}
+                  className="h-32 w-full rounded object-cover"
+                />
+                <p className="truncate text-xs text-muted-foreground">
+                  {index + 1}. {item.file.name} · pendente
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => movePending(item.id, -1)}
+                    className={smallButton}
+                  >
+                    Subir
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === pending.length - 1}
+                    onClick={() => movePending(item.id, 1)}
+                    className={smallButton}
+                  >
+                    Descer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removePending(item.id)}
+                    className="rounded-md border border-input px-2 py-1 text-xs text-destructive transition-colors hover:bg-accent"
+                  >
+                    Remover
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {total === 0 && !loading && (
+        <p className="text-sm text-muted-foreground">Nenhuma imagem enviada ainda.</p>
+      )}
+    </div>
+  );
+}
+
 function ProductsPanel() {
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -286,6 +718,12 @@ function ProductsPanel() {
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingImage[]>([]);
+
+  function clearPending() {
+    pending.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+    setPending([]);
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -317,6 +755,7 @@ function ProductsPanel() {
   }, [load]);
 
   function openNew() {
+    clearPending();
     setEditingId(null);
     setForm(emptyForm);
     setShowForm(true);
@@ -324,6 +763,7 @@ function ProductsPanel() {
   }
 
   function openEdit(product: ProductRow) {
+    clearPending();
     setEditingId(product.id);
     setForm(productToForm(product));
     setShowForm(true);
@@ -375,6 +815,82 @@ function ProductsPanel() {
         setMessage({
           type: 'error',
           text: `Não foi possível salvar o produto: ${describe(result.error)}`,
+        });
+        return;
+      }
+
+      const savedRow = (result.data ?? null) as ProductRow | null;
+      const savedId = editingId ?? savedRow?.id ?? null;
+
+      // Imagens escolhidas antes de o produto existir: envia agora que há id.
+      if (pending.length > 0 && savedId) {
+        let basePosition = 0;
+        let hasMain = false;
+        try {
+          const { data: existingImages, error: imagesError } = await withTimeout(
+            db
+              .from('product_images')
+              .select('id, is_main, position')
+              .eq('product_id', savedId),
+            15000,
+            'leitura de public.product_images',
+          );
+          if (imagesError) throw imagesError;
+          const rows = (existingImages ?? []) as { is_main: boolean }[];
+          basePosition = rows.length;
+          hasMain = rows.some((row) => row.is_main);
+        } catch (err) {
+          setEditingId(savedId);
+          setShowForm(true);
+          setMessage({
+            type: 'error',
+            text: `Produto salvo, mas não foi possível ler as imagens já existentes: ${describe(err)}`,
+          });
+          await load();
+          return;
+        }
+
+        const remaining = [...pending];
+        let uploaded = 0;
+        let uploadError = '';
+        while (remaining.length > 0) {
+          const item = remaining[0];
+          try {
+            await uploadProductImage(
+              savedId,
+              item.file,
+              basePosition + uploaded,
+              !hasMain && uploaded === 0,
+            );
+            uploaded += 1;
+            remaining.shift();
+            URL.revokeObjectURL(item.previewUrl);
+          } catch (err) {
+            uploadError = describe(err);
+            break;
+          }
+        }
+
+        setPending(remaining);
+        await load();
+
+        if (uploadError) {
+          setEditingId(savedId);
+          setShowForm(true);
+          setMessage({
+            type: 'error',
+            text: `Produto salvo, mas ${
+              uploaded > 0 ? `apenas ${uploaded} imagem(ns) foram enviadas` : 'nenhuma imagem foi enviada'
+            }: ${uploadError}`,
+          });
+          return;
+        }
+
+        setShowForm(false);
+        setEditingId(null);
+        setMessage({
+          type: 'success',
+          text: `Produto salvo com ${uploaded} imagem(ns) enviada(s).`,
         });
         return;
       }
@@ -609,6 +1125,13 @@ function ProductsPanel() {
             <span>Publicado</span>
           </label>
 
+          <ProductImagesField
+            productId={editingId}
+            pending={pending}
+            setPending={setPending}
+            onMessage={setMessage}
+          />
+
           <div className="flex flex-wrap gap-2">
             <button
               type="submit"
@@ -620,6 +1143,7 @@ function ProductsPanel() {
             <button
               type="button"
               onClick={() => {
+                clearPending();
                 setShowForm(false);
                 setEditingId(null);
               }}

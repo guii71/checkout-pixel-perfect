@@ -95,6 +95,16 @@ function toCents(value: string): number | null {
   return Math.round(parsed * 100);
 }
 
+export type ProductImageRow = {
+  id: string;
+  product_id: string;
+  url: string;
+  alt_text: string | null;
+  position: number;
+  is_main: boolean;
+  created_at: string;
+};
+
 export type ProductPayload = Record<string, unknown>;
 
 export function formToPayload(
