@@ -81,17 +81,18 @@ async function readSession(): Promise<{
   error: unknown;
 }> {
   let lastError: unknown = null;
-  // No máximo 2 leituras curtas: três leituras de 8s somavam mais de 24s antes de decidir.
+  // No máximo 2 leituras curtas de 4s: antes, leituras mais longas somavam dezenas de
+  // segundos na fila da trava de autenticação antes de decidir.
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       const { data, error } = await withTimeout(
         supabase.auth.getSession(),
-        5000,
+        4000,
         'leitura da sessão',
       );
       if (error) throw error;
       if (data.session) return { session: data.session, error: null };
-      if (attempt < 2) await delay(300);
+      if (attempt < 2) await delay(150);
     } catch (err) {
       lastError = err;
       break;
@@ -210,6 +211,9 @@ function AdminArea() {
   const [email, setEmail] = useState('');
   const [reason, setReason] = useState('');
   const denied = useRef(false);
+  // Usuário já validado nesta tela: evita consultar public.user_roles de novo a cada
+  // evento de sessão logo após o login.
+  const verifiedUser = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -264,6 +268,7 @@ function AdminArea() {
         }
         return;
       }
+      verifiedUser.current = userId;
       setEmail(userEmail ?? '');
       setState('admin');
     }
@@ -293,7 +298,7 @@ function AdminArea() {
           navigate({ to: '/admin/login', replace: true });
           return;
         }
-        if (lastEventUser === session.user.id) return;
+        if (lastEventUser === session.user.id || verifiedUser.current === session.user.id) return;
         lastEventUser = session.user.id;
         verify(session.user.id, session.user.email);
       }, 0);

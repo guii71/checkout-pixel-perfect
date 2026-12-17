@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 
 export const Route = createFileRoute('/admin/login')({
@@ -82,14 +82,22 @@ function AdminLogin() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
+  // Se o usuário já clicou em Entrar, a verificação de sessão inicial não pode mais
+  // rodar: ela disputava a trava de autenticação do navegador com o login e cada
+  // tentativa abandonada por tempo limite deixava a trava ocupada para a seguinte.
+  const submitting = useRef(false);
 
   useEffect(() => {
     let active = true;
     (async () => {
+      if (submitting.current) {
+        if (active) setChecking(false);
+        return;
+      }
       try {
         const { data, error: sessionError } = await withTimeout(
           supabase.auth.getSession(),
-          8000,
+          5000,
           'restaurar sessão',
         );
         if (sessionError) throw sessionError;
@@ -142,11 +150,13 @@ function AdminLogin() {
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
     let authenticated = false;
     try {
       // Etapa 2: o Supabase recebe o e-mail e a senha.
       let userId = '';
+      let hasSession = false;
       try {
         const { data, error: authError } = await withTimeout(
           supabase.auth.signInWithPassword({ email: trimmedEmail, password }),
@@ -162,25 +172,19 @@ function AdminLogin() {
           return;
         }
         userId = data.user.id;
+        // signInWithPassword já devolve a sessão pronta: reler getSession() custava mais
+        // uma ida ao armazenamento (no preview, até 2s por chamada) e podia ficar
+        // pendurada atrás da trava de autenticação.
+        hasSession = Boolean(data.session);
       } catch (err) {
         setError(`Etapa 2 — a chamada de login não chegou ao Supabase: ${describe(err)}`);
         return;
       }
 
-      // Etapa 3: a sessão precisa existir de fato.
-      try {
-        const { data: sessionData, error: sessionError } = await withTimeout(
-          supabase.auth.getSession(),
-          8000,
-          'confirmar sessão',
-        );
-        if (sessionError) throw sessionError;
-        if (!sessionData.session) {
-          setError('Etapa 3 — a senha foi aceita, mas nenhuma sessão foi criada. Tente novamente.');
-          return;
-        }
-      } catch (err) {
-        setError(`Etapa 3 — falha ao confirmar a sessão: ${describe(err)}`);
+      // Etapa 3: a sessão precisa existir de fato — conferida na própria resposta do
+      // login, sem uma nova leitura ao Supabase (era esta releitura que alongava o login).
+      if (!hasSession) {
+        setError('Etapa 3 — a senha foi aceita, mas nenhuma sessão foi criada. Tente novamente.');
         return;
       }
 
