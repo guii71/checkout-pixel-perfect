@@ -21,12 +21,38 @@ type RoleCheck =
   | { ok: false; detail: string };
 
 /**
+ * Nenhuma chamada ao Supabase pode ficar pendurada: sem isto, um await que nunca
+ * resolve mantinha o botão preso em "Entrando…" para sempre.
+ */
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`tempo limite de ${Math.round(ms / 1000)}s excedido (${label})`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
  * Lê TODOS os papéis da conta. Antes isto usava maybeSingle(), que devolve erro
  * quando a conta tem mais de um papel — e esse erro era tratado como "falha ao
  * verificar permissão", encerrando o login mesmo para quem é admin.
  */
 async function checkAdminRole(userId: string): Promise<RoleCheck> {
-  const { data, error } = await db.from('user_roles').select('role').eq('user_id', userId);
+  const { data, error } = await withTimeout(
+    db.from('user_roles').select('role').eq('user_id', userId),
+    10000,
+    'leitura de public.user_roles',
+  );
   if (error) {
     return { ok: false, detail: [error.code, error.message].filter(Boolean).join(' — ') };
   }
@@ -41,6 +67,14 @@ function describe(err: unknown): string {
   return [e.code, e.status ? `HTTP ${e.status}` : '', e.message].filter(Boolean).join(' — ') || 'erro desconhecido';
 }
 
+async function safeSignOut() {
+  try {
+    await withTimeout(supabase.auth.signOut(), 5000, 'encerrar sessão');
+  } catch {
+    // Encerrar a sessão é apenas limpeza: nunca pode travar o fluxo de login.
+  }
+}
+
 function AdminLogin() {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
@@ -53,7 +87,11 @@ function AdminLogin() {
     let active = true;
     (async () => {
       try {
-        const { data, error: sessionError } = await supabase.auth.getSession();
+        const { data, error: sessionError } = await withTimeout(
+          supabase.auth.getSession(),
+          8000,
+          'restaurar sessão',
+        );
         if (sessionError) throw sessionError;
         const user = data.session?.user;
         if (user) {
@@ -67,6 +105,7 @@ function AdminLogin() {
         // Etapa 1: falha ao restaurar a sessão. Não bloqueia o formulário.
         if (active) setError(`Etapa 1 — não foi possível restaurar a sessão: ${describe(err)}`);
       } finally {
+        // O formulário precisa ficar utilizável em qualquer cenário.
         if (active) setChecking(false);
       }
     })();
@@ -91,14 +130,16 @@ function AdminLogin() {
     }
 
     setLoading(true);
+    let authenticated = false;
     try {
       // Etapa 2: o Supabase recebe o e-mail e a senha.
       let userId = '';
       try {
-        const { data, error: authError } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        });
+        const { data, error: authError } = await withTimeout(
+          supabase.auth.signInWithPassword({ email: trimmedEmail, password }),
+          15000,
+          'signInWithPassword',
+        );
         if (authError) {
           setError(`Etapa 2 — o Supabase recusou o login (e-mail ou senha): ${describe(authError)}`);
           return;
@@ -115,7 +156,11 @@ function AdminLogin() {
 
       // Etapa 3: a sessão precisa existir de fato.
       try {
-        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        const { data: sessionData, error: sessionError } = await withTimeout(
+          supabase.auth.getSession(),
+          8000,
+          'confirmar sessão',
+        );
         if (sessionError) throw sessionError;
         if (!sessionData.session) {
           setError('Etapa 3 — a senha foi aceita, mas nenhuma sessão foi criada. Tente novamente.');
@@ -131,44 +176,52 @@ function AdminLogin() {
       try {
         check = await checkAdminRole(userId);
       } catch (err) {
-        await supabase.auth.signOut();
+        await safeSignOut();
         setError(`Etapa 4 — a consulta a public.user_roles falhou: ${describe(err)}`);
         return;
       }
       if (!check.ok) {
-        await supabase.auth.signOut();
+        await safeSignOut();
         setError(`Etapa 4 — a consulta a public.user_roles falhou: ${check.detail}`);
         return;
       }
       if (!check.admin) {
-        await supabase.auth.signOut();
+        await safeSignOut();
         const found = check.roles.length ? check.roles.join(', ') : 'nenhum papel cadastrado';
         setError(`Etapa 4 — acesso negado: esta conta não tem role = 'admin' (papéis encontrados: ${found}).`);
         return;
       }
 
-      // Etapa 5: redirecionamento para o painel.
-      try {
-        await navigate({ to: '/admin', replace: true });
-      } catch (err) {
-        setError(`Etapa 5 — autenticado, mas o redirecionamento para /admin falhou: ${describe(err)}`);
-      }
-      // Segurança contra navegação silenciosa: só redireciona se ainda estiver na tela de login,
-      // e apenas uma vez por sessão de navegador, para não criar laço.
-      const flag = 'admin-login-fallback';
-      setTimeout(() => {
-        if (!window.location.pathname.startsWith('/admin/login')) return;
-        try {
-          if (sessionStorage.getItem(flag)) return;
-          sessionStorage.setItem(flag, '1');
-        } catch {
-          return;
-        }
-        window.location.assign('/admin');
-      }, 1200);
+      authenticated = true;
+    } catch (err) {
+      setError(`Falha inesperada no login: ${describe(err)}`);
     } finally {
+      // O carregamento termina SEMPRE, antes de qualquer navegação: era o await da
+      // navegação para /admin que mantinha o botão preso em "Entrando…".
       setLoading(false);
     }
+
+    if (!authenticated) return;
+
+    // Etapa 5: redirecionamento para o painel (sem await: não pode bloquear a tela).
+    try {
+      navigate({ to: '/admin', replace: true });
+    } catch (err) {
+      setError(`Etapa 5 — autenticado, mas o redirecionamento para /admin falhou: ${describe(err)}`);
+    }
+    // Segurança contra navegação silenciosa: só redireciona se ainda estiver na tela de login,
+    // e apenas uma vez por sessão de navegador, para não criar laço.
+    const flag = 'admin-login-fallback';
+    setTimeout(() => {
+      if (!window.location.pathname.startsWith('/admin/login')) return;
+      try {
+        if (sessionStorage.getItem(flag)) return;
+        sessionStorage.setItem(flag, '1');
+      } catch {
+        return;
+      }
+      window.location.assign('/admin');
+    }, 1200);
   }
 
   return (

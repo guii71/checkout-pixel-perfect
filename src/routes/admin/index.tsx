@@ -32,13 +32,68 @@ type RoleCheck =
 
 type Message = { type: 'success' | 'error'; text: string };
 
+/** Nenhuma chamada ao Supabase pode ficar pendurada para sempre. */
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`tempo limite de ${Math.round(ms / 1000)}s excedido (${label})`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
 async function checkAdminRole(userId: string): Promise<RoleCheck> {
-  const { data, error } = await db.from('user_roles').select('role').eq('user_id', userId);
+  const { data, error } = await withTimeout(
+    db.from('user_roles').select('role').eq('user_id', userId),
+    10000,
+    'leitura de public.user_roles',
+  );
   if (error) {
     return { ok: false, detail: [error.code, error.message].filter(Boolean).join(' — ') };
   }
   const roles = (data ?? []).map((row: { role: unknown }) => String(row.role));
   return { ok: true, admin: roles.includes('admin'), roles };
+}
+
+/**
+ * Logo após o login a sessão pode demorar alguns instantes para aparecer no
+ * armazenamento do navegador. Ler uma única vez podia devolver "sem sessão" e
+ * jogar o admin de volta para a tela de login em laço.
+ */
+async function readSession(): Promise<{
+  session: { user: { id: string; email?: string } } | null;
+  error: unknown;
+}> {
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const { data, error } = await withTimeout(
+        supabase.auth.getSession(),
+        8000,
+        'leitura da sessão',
+      );
+      if (error) throw error;
+      if (data.session) return { session: data.session, error: null };
+      if (attempt < 3) await delay(400);
+    } catch (err) {
+      lastError = err;
+      break;
+    }
+  }
+  return { session: null, error: lastError };
 }
 
 function describe(err: unknown): string {
@@ -82,9 +137,13 @@ function AdminArea() {
       } catch (err) {
         if (!active) return;
         denied.current = true;
-        await supabase.auth.signOut();
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // limpeza: não pode travar a tela
+        }
         if (active) {
-          setReason('Não foi possível ler public.user_roles. Verifique a conexão e tente novamente.');
+          setReason(`Não foi possível ler public.user_roles: ${describe(err)}`);
           setState('denied');
         }
         return;
@@ -92,7 +151,11 @@ function AdminArea() {
       if (!active) return;
       if (!check.ok) {
         denied.current = true;
-        await supabase.auth.signOut();
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // limpeza: não pode travar a tela
+        }
         if (active) {
           setReason(`Falha ao ler public.user_roles: ${check.detail}`);
           setState('denied');
@@ -101,7 +164,11 @@ function AdminArea() {
       }
       if (!check.admin) {
         denied.current = true;
-        await supabase.auth.signOut();
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // limpeza: não pode travar a tela
+        }
         if (active) {
           const found = check.roles.length ? check.roles.join(', ') : 'nenhum papel cadastrado';
           setReason(`Esta conta não tem role = 'admin' (papéis encontrados: ${found}).`);
@@ -113,9 +180,18 @@ function AdminArea() {
       setState('admin');
     }
 
-    supabase.auth.getSession().then(({ data }) => {
-      verify(data.session?.user?.id, data.session?.user?.email);
-    });
+    // Antes esta promessa não tinha tratamento de erro: qualquer falha deixava a
+    // tela presa em "Verificando permissões…" para sempre.
+    (async () => {
+      const { session, error } = await readSession();
+      if (!active) return;
+      if (error) {
+        setReason(`Não foi possível verificar a sessão: ${describe(error)}`);
+        setState('denied');
+        return;
+      }
+      await verify(session?.user?.id, session?.user?.email);
+    })();
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
       if (denied.current) return;
@@ -137,7 +213,11 @@ function AdminArea() {
   }, [navigate]);
 
   async function handleLogout() {
-    await supabase.auth.signOut();
+    try {
+      await withTimeout(supabase.auth.signOut(), 5000, 'encerrar sessão');
+    } catch {
+      // mesmo sem resposta do servidor, a tela volta ao login
+    }
     navigate({ to: '/admin/login', replace: true });
   }
 
@@ -210,11 +290,15 @@ function ProductsPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await db
-        .from('products')
-        .select('*')
-        .order('display_order', { ascending: true })
-        .order('created_at', { ascending: false });
+      const { data, error } = await withTimeout(
+        db
+          .from('products')
+          .select('*')
+          .order('display_order', { ascending: true })
+          .order('created_at', { ascending: false }),
+        15000,
+        'listagem de produtos',
+      );
       if (error) {
         setMessage({ type: 'error', text: `Não foi possível carregar os produtos: ${describe(error)}` });
         setProducts([]);
