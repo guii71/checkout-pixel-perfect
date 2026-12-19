@@ -1,10 +1,10 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
+import { Check } from 'lucide-react';
 import {
   AddressFields,
   CouponField,
   CustomerFields,
-  PaymentOptions,
   ShippingOptions,
   StepActions,
 } from '@/components/checkout/CheckoutFields';
@@ -17,18 +17,19 @@ import {
   ValidationAlert,
 } from '@/components/checkout/CheckoutStates';
 import { OrderSummary, ReviewDetails } from '@/components/checkout/OrderSummary';
+import { supabase } from '@/integrations/supabase/client';
 import {
   MOCK_ADDRESS,
   MOCK_CUSTOMER,
   MOCK_ITEM,
   MOCK_PAYMENT_OPTIONS,
   MOCK_SHIPPING_OPTIONS,
-  buildOrder,
+  calculateTotals,
   couponDiscount,
+  findShipping,
   formatCents,
   hasErrors,
   loadOrder,
-  submitOrder,
   validateAddress,
   validateCustomer,
   type Scenario,
@@ -41,6 +42,8 @@ import type {
   Order,
   OrderConfirmation,
   OrderDraft,
+  PaymentId,
+  PaymentOption,
 } from '@/lib/checkout-types';
 
 type CheckoutSearch = { cenario?: 'erro' | 'lento' };
@@ -93,6 +96,341 @@ const EMPTY_DRAFT: OrderDraft = {
   couponCode: '',
 };
 
+/* ------------------------------------------------------------------ */
+/* Cartão de demonstração                                              */
+/* ------------------------------------------------------------------ */
+
+type CardDraft = { holder: string; number: string; expiry: string; cvv: string };
+type CardErrors = Partial<Record<keyof CardDraft, string>>;
+
+const EMPTY_CARD: CardDraft = { holder: '', number: '', expiry: '', cvv: '' };
+
+const DEMO_CARD: CardDraft = {
+  holder: 'TITULAR DEMONSTRACAO',
+  number: '1111 1111 1111 1111',
+  expiry: '12/30',
+  cvv: '123',
+};
+
+const SLOW_DELAY_MS = 4000;
+
+const digits = (value: string): string => (value ?? '').replace(/\D/g, '');
+
+function maskCardNumber(value: string): string {
+  return digits(value)
+    .slice(0, 16)
+    .replace(/(\d{4})(?=\d)/g, '$1 ');
+}
+
+function maskExpiry(value: string): string {
+  const clean = digits(value).slice(0, 4);
+  return clean.length > 2 ? `${clean.slice(0, 2)}/${clean.slice(2)}` : clean;
+}
+
+function maskCvv(value: string): string {
+  return digits(value).slice(0, 4);
+}
+
+function validateCard(card: CardDraft): CardErrors {
+  const errors: CardErrors = {};
+  if (card.holder.trim().length < 3) errors.holder = 'Informe o nome do titular.';
+  if (digits(card.number).length !== 16) {
+    errors.number = 'Informe um número de demonstração com 16 dígitos.';
+  }
+  const expiry = digits(card.expiry);
+  const month = Number(expiry.slice(0, 2));
+  if (expiry.length !== 4 || month < 1 || month > 12) {
+    errors.expiry = 'Informe a validade no formato MM/AA.';
+  }
+  const cvv = digits(card.cvv);
+  if (cvv.length < 3 || cvv.length > 4) {
+    errors.cvv = 'Informe o código de segurança com 3 ou 4 dígitos.';
+  }
+  return errors;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pagamento: cartão liberado para simulação                           */
+/* ------------------------------------------------------------------ */
+
+const PAYMENT_OPTIONS: PaymentOption[] = MOCK_PAYMENT_OPTIONS.map((option) =>
+  option.id === 'card'
+    ? { ...option, available: true, badge: null, unavailableReason: undefined }
+    : option,
+);
+
+function findPaymentOption(id: PaymentId): PaymentOption {
+  return PAYMENT_OPTIONS.find((option) => option.id === id) ?? PAYMENT_OPTIONS[0];
+}
+
+/* ------------------------------------------------------------------ */
+/* Registro da simulação no Supabase                                   */
+/* ------------------------------------------------------------------ */
+
+type SimulationRow = {
+  session_id: string;
+  submission_key: string;
+  status: 'completed' | 'validation_error' | 'failed';
+  validation_ok: boolean;
+  validation_errors: string[];
+  payment_method: string | null;
+  shipping_method: string | null;
+  total_cents: number | null;
+  scenario: string;
+  page_url: string | null;
+};
+
+function randomKey(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getSessionId(): string {
+  if (typeof window === 'undefined') return randomKey('sess');
+  const storageKey = 'checkout-sim-session-id';
+  try {
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing) return existing;
+    const created = randomKey('sess');
+    window.sessionStorage.setItem(storageKey, created);
+    return created;
+  } catch {
+    return randomKey('sess');
+  }
+}
+
+/** Grava apenas metadados da sessão e o resultado da validação. */
+async function recordSimulation(row: SimulationRow): Promise<{ ok: boolean }> {
+  try {
+    const { error } = await (supabase as any).from('checkout_simulation_logs').insert(row);
+    if (!error) return { ok: true };
+    // 23505: a mesma tentativa já foi registrada.
+    if (error.code === '23505') return { ok: true };
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function protocol(): string {
+  const random = Math.floor(Math.random() * 1_000_000)
+    .toString()
+    .padStart(6, '0');
+  return `SIM-${random}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Blocos visuais                                                      */
+/* ------------------------------------------------------------------ */
+
+function SimulatorNotice() {
+  return (
+    <section className="ck-card" style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+      <span className="ck-tag success" style={{ whiteSpace: 'nowrap' }}>
+        Simulador de venda
+      </span>
+      <p className="ck-muted" style={{ fontSize: 13 }}>
+        Você está em um simulador de venda: nenhuma transação real é realizada e nenhum pagamento é
+        processado.
+      </p>
+    </section>
+  );
+}
+
+function PaymentChoice({
+  options,
+  value,
+  onChange,
+}: {
+  options: PaymentOption[];
+  value: PaymentId;
+  onChange: (id: PaymentId) => void;
+}) {
+  return (
+    <section className="ck-card">
+      <h2 className="ck-section-title">Como você quer pagar</h2>
+      <div role="radiogroup" aria-label="Formas de pagamento">
+        {options.map((option) => {
+          const selected = value === option.id;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={!option.available}
+              onClick={() => onChange(option.id)}
+              className="ck-card"
+              style={{
+                display: 'block',
+                width: '100%',
+                marginTop: 12,
+                textAlign: 'left',
+                font: 'inherit',
+                cursor: option.available ? 'pointer' : 'default',
+                opacity: option.available ? 1 : 0.6,
+                borderColor: selected ? 'var(--primary)' : 'var(--border)',
+                boxShadow: selected ? '0 0 0 1px var(--primary)' : 'none',
+              }}
+            >
+              <span className="ck-row" style={{ alignItems: 'center' }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: '50%',
+                    display: 'grid',
+                    placeItems: 'center',
+                    border: `1px solid ${selected ? 'var(--primary)' : 'var(--border)'}`,
+                    background: selected ? 'var(--primary)' : 'var(--background)',
+                    color: 'var(--primary-foreground)',
+                  }}
+                >
+                  {selected && <Check size={14} />}
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontWeight: 600 }}>{option.label}</span>
+                  <span className="ck-muted" style={{ display: 'block', fontSize: 13 }}>
+                    {option.description}
+                  </span>
+                  {option.available
+                    ? option.badge && (
+                        <span className="ck-tag success" style={{ marginTop: 6 }}>
+                          {option.badge}
+                        </span>
+                      )
+                    : (
+                        <span className="ck-tag" style={{ marginTop: 6 }}>
+                          {option.unavailableReason ?? 'Indisponível'}
+                        </span>
+                      )}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function CardField({
+  label,
+  value,
+  onChange,
+  error,
+  hint,
+  placeholder,
+  maxLength,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
+  hint?: string;
+  placeholder?: string;
+  maxLength?: number;
+}) {
+  return (
+    <label className={`ck-field${error ? ' invalid' : ''}`}>
+      <span>{label}</span>
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        inputMode="numeric"
+        maxLength={maxLength}
+        autoComplete="off"
+        aria-invalid={Boolean(error)}
+      />
+      {error ? (
+        <span className="ck-field-error">{error}</span>
+      ) : hint ? (
+        <span className="ck-field-hint">{hint}</span>
+      ) : null}
+    </label>
+  );
+}
+
+function CardForm({
+  value,
+  onChange,
+  errors,
+  onFillDemo,
+}: {
+  value: CardDraft;
+  onChange: (next: CardDraft) => void;
+  errors: CardErrors;
+  onFillDemo: () => void;
+}) {
+  const update = (patch: Partial<CardDraft>) => onChange({ ...value, ...patch });
+
+  return (
+    <section className="ck-card">
+      <h2 className="ck-section-title">Dados do cartão de demonstração</h2>
+      <p className="ck-muted" style={{ fontSize: 13 }}>
+        Use apenas cartões de demonstração. Nenhum dado de cartão é enviado ou armazenado.
+      </p>
+
+      <div style={{ marginTop: 14 }}>
+        <button type="button" className="ck-button outline small" onClick={onFillDemo}>
+          Preencher com cartão de demonstração
+        </button>
+      </div>
+
+      <div style={{ marginTop: 21 }}>
+        <label className={`ck-field${errors.holder ? ' invalid' : ''}`}>
+          <span>Nome do titular</span>
+          <input
+            value={value.holder}
+            onChange={(event) => update({ holder: event.target.value })}
+            placeholder="Nome impresso no cartão"
+            autoComplete="off"
+            aria-invalid={Boolean(errors.holder)}
+          />
+          {errors.holder && <span className="ck-field-error">{errors.holder}</span>}
+        </label>
+      </div>
+
+      <CardField
+        label="Número do cartão"
+        value={value.number}
+        onChange={(next) => update({ number: maskCardNumber(next) })}
+        error={errors.number}
+        placeholder="0000 0000 0000 0000"
+        maxLength={19}
+      />
+      <CardField
+        label="Validade"
+        value={value.expiry}
+        onChange={(next) => update({ expiry: maskExpiry(next) })}
+        error={errors.expiry}
+        placeholder="MM/AA"
+        maxLength={5}
+      />
+      <CardField
+        label="Código de segurança"
+        value={value.cvv}
+        onChange={(next) => update({ cvv: maskCvv(next) })}
+        error={errors.cvv}
+        placeholder="000"
+        maxLength={4}
+      />
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Página                                                              */
+/* ------------------------------------------------------------------ */
+
 function CheckoutPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
@@ -106,13 +444,16 @@ function CheckoutPage() {
   const [step, setStep] = useState<CheckoutStepId>('delivery');
   const [draft, setDraft] = useState<OrderDraft>(EMPTY_DRAFT);
   const [errors, setErrors] = useState<FieldErrors>({});
+  const [card, setCard] = useState<CardDraft>(EMPTY_CARD);
+  const [cardErrors, setCardErrors] = useState<CardErrors>({});
   const [couponMessage, setCouponMessage] = useState('');
   const [couponApplied, setCouponApplied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(null);
+  const [submissionKey, setSubmissionKey] = useState(() => randomKey('tentativa'));
 
-  // Carregamento inicial do pedido de teste.
+  // Carregamento inicial do pedido.
   useEffect(() => {
     let active = true;
     setStatus('loading');
@@ -130,7 +471,7 @@ function CheckoutPage() {
       })
       .catch(() => {
         if (!active) return;
-        setLoadError('Não foi possível carregar o pedido de teste. Tente novamente.');
+        setLoadError('Não foi possível carregar o pedido. Tente novamente.');
         setStatus('error');
       });
 
@@ -144,16 +485,21 @@ function CheckoutPage() {
     if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
   }, [step]);
 
-  const order: Order = useMemo(
-    () =>
-      buildOrder(
+  const order: Order = useMemo(() => {
+    const shipping = findShipping(draft.shippingId);
+    const payment = findPaymentOption(draft.paymentId);
+    return {
+      item: MOCK_ITEM,
+      shipping,
+      payment,
+      totals: calculateTotals(
         MOCK_ITEM,
-        draft.shippingId,
-        draft.paymentId,
+        shipping,
+        payment,
         couponApplied ? couponDiscount(draft.couponCode) : 0,
       ),
-    [draft.shippingId, draft.paymentId, draft.couponCode, couponApplied],
-  );
+    };
+  }, [draft.shippingId, draft.paymentId, draft.couponCode, couponApplied]);
 
   function refreshErrors(address: CheckoutAddress, customer: CheckoutCustomer) {
     if (Object.keys(errors).length === 0) return;
@@ -170,6 +516,11 @@ function CheckoutPage() {
     refreshErrors(draft.address, next);
   }
 
+  function updateCard(next: CardDraft) {
+    setCard(next);
+    if (Object.keys(cardErrors).length > 0) setCardErrors(validateCard(next));
+  }
+
   function fillTestData() {
     setDraft((current) => ({
       ...current,
@@ -177,6 +528,11 @@ function CheckoutPage() {
       customer: { ...MOCK_CUSTOMER },
     }));
     setErrors({});
+  }
+
+  function fillDemoCard() {
+    setCard({ ...DEMO_CARD });
+    setCardErrors({});
   }
 
   function goToPayment() {
@@ -187,6 +543,16 @@ function CheckoutPage() {
     setStep('payment');
   }
 
+  function goToReview() {
+    if (draft.paymentId === 'card') {
+      const nextCardErrors = validateCard(card);
+      setCardErrors(nextCardErrors);
+      if (Object.keys(nextCardErrors).length > 0) return;
+    }
+    setSubmitError('');
+    setStep('review');
+  }
+
   function applyCoupon() {
     const discount = couponDiscount(draft.couponCode);
     if (discount > 0) {
@@ -194,26 +560,93 @@ function CheckoutPage() {
       setCouponMessage(`Cupom aplicado: ${formatCents(discount)} de desconto.`);
     } else {
       setCouponApplied(false);
-      setCouponMessage('Cupom inválido. Use o cupom de teste PROMO30.');
+      setCouponMessage('Cupom inválido. Use o cupom PROMO30.');
     }
   }
 
+  function buildRow(
+    status: SimulationRow['status'],
+    validationErrors: string[],
+    totalCents: number | null,
+  ): SimulationRow {
+    return {
+      session_id: getSessionId(),
+      submission_key: submissionKey,
+      status,
+      validation_ok: validationErrors.length === 0,
+      validation_errors: validationErrors,
+      payment_method: draft.paymentId,
+      shipping_method: draft.shippingId,
+      total_cents: totalCents,
+      scenario,
+      page_url: typeof window !== 'undefined' ? window.location.href : null,
+    };
+  }
+
   async function confirmOrder() {
+    if (submitting) return;
     setSubmitting(true);
     setSubmitError('');
+
     try {
-      const result = await submitOrder(draft, MOCK_ITEM, scenario);
-      if (result.ok) {
-        setConfirmation(result.data);
-        setStep('confirmation');
-      } else if (result.fieldErrors) {
-        setErrors(result.fieldErrors);
+      const draftErrors = { ...validateAddress(draft.address), ...validateCustomer(draft.customer) };
+      if (hasErrors(draftErrors)) {
+        setErrors(draftErrors);
         setStep('delivery');
-      } else {
-        setSubmitError(result.error);
+        void recordSimulation(buildRow('validation_error', Object.values(draftErrors), null));
+        return;
       }
+
+      if (draft.paymentId === 'card') {
+        const nextCardErrors = validateCard(card);
+        setCardErrors(nextCardErrors);
+        const messages = Object.values(nextCardErrors).filter(Boolean) as string[];
+        if (messages.length > 0) {
+          setSubmitError('Revise os dados do cartão de demonstração.');
+          void recordSimulation(buildRow('validation_error', messages, null));
+          return;
+        }
+      }
+
+      const shipping = findShipping(draft.shippingId);
+      const payment = findPaymentOption(draft.paymentId);
+      if (!shipping.available || !payment.available) {
+        setSubmitError('A opção escolhida não está disponível.');
+        return;
+      }
+
+      if (scenario === 'slow') await wait(SLOW_DELAY_MS);
+
+      const totals = calculateTotals(
+        MOCK_ITEM,
+        shipping,
+        payment,
+        couponApplied ? couponDiscount(draft.couponCode) : 0,
+      );
+
+      if (scenario === 'error') {
+        void recordSimulation(buildRow('failed', [], totals.totalCents));
+        setSubmissionKey(randomKey('tentativa'));
+        setSubmitError('Não foi possível concluir a simulação. Tente novamente.');
+        return;
+      }
+
+      const recorded = await recordSimulation(buildRow('completed', [], totals.totalCents));
+      if (!recorded.ok) {
+        setSubmissionKey(randomKey('tentativa'));
+        setSubmitError('Não foi possível registrar a simulação no servidor. Tente novamente.');
+        return;
+      }
+
+      setConfirmation({
+        protocol: protocol(),
+        createdAt: new Date().toISOString(),
+        order: { item: MOCK_ITEM, shipping, payment, totals },
+        draft,
+      });
+      setStep('confirmation');
     } catch {
-      setSubmitError('Não foi possível registrar o pedido de teste. Tente novamente.');
+      setSubmitError('Não foi possível concluir a simulação. Tente novamente.');
     } finally {
       setSubmitting(false);
     }
@@ -239,10 +672,7 @@ function CheckoutPage() {
     );
   }
 
-  const currentIndex = Math.max(
-    0,
-    STEPS.findIndex((item) => item.id === step),
-  );
+  const currentIndex = Math.max(0, STEPS.findIndex((item) => item.id === step));
   const back =
     step === 'payment'
       ? { label: 'Voltar para entrega', onClick: () => setStep('delivery') }
@@ -283,11 +713,23 @@ function CheckoutPage() {
 
       {step === 'payment' && (
         <>
-          <PaymentOptions
-            options={MOCK_PAYMENT_OPTIONS}
+          <SimulatorNotice />
+          <PaymentChoice
+            options={PAYMENT_OPTIONS}
             value={draft.paymentId}
-            onChange={(id) => setDraft((current) => ({ ...current, paymentId: id }))}
+            onChange={(id) => {
+              setDraft((current) => ({ ...current, paymentId: id }));
+              setCardErrors({});
+            }}
           />
+          {draft.paymentId === 'card' && (
+            <CardForm
+              value={card}
+              onChange={updateCard}
+              errors={cardErrors}
+              onFillDemo={fillDemoCard}
+            />
+          )}
           <CouponField
             value={draft.couponCode}
             onChange={(value) => {
@@ -301,7 +743,7 @@ function CheckoutPage() {
           />
           <StepActions
             primaryLabel="Revisar pedido"
-            onPrimary={() => setStep('review')}
+            onPrimary={goToReview}
             onBack={() => setStep('delivery')}
             backLabel="Voltar"
           />
@@ -310,6 +752,7 @@ function CheckoutPage() {
 
       {step === 'review' && (
         <>
+          <SimulatorNotice />
           <StepFeedback error={submitError} />
           <ReviewDetails order={order} address={draft.address} customer={draft.customer} />
           <StepActions
@@ -325,10 +768,7 @@ function CheckoutPage() {
       )}
 
       {step === 'confirmation' && confirmation && (
-        <OrderConfirmationView
-          confirmation={confirmation}
-          onFinish={() => navigate({ to: '/' })}
-        />
+        <OrderConfirmationView confirmation={confirmation} onFinish={() => navigate({ to: '/' })} />
       )}
     </CheckoutLayout>
   );
