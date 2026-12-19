@@ -110,6 +110,9 @@
   .ck-button{font-size:16px;padding:11px 15px}
 }
 
+.ck-spin{animation:ck-spin 1s linear infinite}
+@keyframes ck-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){
   .ck-skeleton{animation:none}
+  .ck-spin{animation:none}
 }
