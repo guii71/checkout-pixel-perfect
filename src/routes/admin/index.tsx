@@ -205,7 +205,7 @@ function productLink(slug: string): string {
   return `${window.location.origin}${productPath(slug)}`;
 }
 
-function AdminArea() {
+export function AdminArea() {
   const navigate = useNavigate();
   const [state, setState] = useState<'loading' | 'admin' | 'denied'>('loading');
   const [email, setEmail] = useState('');
