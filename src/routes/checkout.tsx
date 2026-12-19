@@ -178,6 +178,11 @@ type SimulationRow = {
   total_cents: number | null;
   scenario: string;
   page_url: string | null;
+  /** Metadados do cartão de demonstração: nunca o número completo, o titular ou o CVV. */
+  card_last4: string | null;
+  card_expiry: string | null;
+  cvv_filled: boolean;
+  cvv_format_valid: boolean;
 };
 
 function randomKey(prefix: string): string {
@@ -575,6 +580,32 @@ function CheckoutPage() {
     }
   }
 
+  /** Metadados do cartão de demonstração usados nos registros da simulação. */
+  function cardMetadata(): Pick<
+    SimulationRow,
+    'card_last4' | 'card_expiry' | 'cvv_filled' | 'cvv_format_valid'
+  > {
+    if (draft.paymentId !== 'card') {
+      return {
+        card_last4: null,
+        card_expiry: null,
+        cvv_filled: false,
+        cvv_format_valid: false,
+      };
+    }
+    const number = digits(card.number);
+    const expiry = digits(card.expiry);
+    const cvv = digits(card.cvv);
+    const month = Number(expiry.slice(0, 2));
+    const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
+    return {
+      card_last4: number.length >= 4 ? number.slice(-4) : null,
+      card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
+      cvv_filled: cvv.length > 0,
+      cvv_format_valid: cvv.length >= 3 && cvv.length <= 4,
+    };
+  }
+
   function buildRow(
     status: SimulationRow['status'],
     validationErrors: string[],
@@ -591,6 +622,7 @@ function CheckoutPage() {
       total_cents: totalCents,
       scenario,
       page_url: typeof window !== 'undefined' ? window.location.href : null,
+      ...cardMetadata(),
     };
   }
 
