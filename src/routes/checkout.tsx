@@ -202,15 +202,26 @@ function getSessionId(): string {
 }
 
 /** Grava apenas metadados da sessão e o resultado da validação. */
-async function recordSimulation(row: SimulationRow): Promise<{ ok: boolean }> {
+type SimulationResult = { ok: boolean; code?: string; detail?: string };
+
+async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
   try {
     const { error } = await (supabase as any).from('checkout_simulation_logs').insert(row);
     if (!error) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
     if (error.code === '23505') return { ok: true };
-    return { ok: false };
-  } catch {
-    return { ok: false };
+    // Detalhe técnico apenas no console: nenhum dado de cartão é enviado nesta linha.
+    console.error('[checkout] Falha ao registrar a simulação no Supabase', {
+      tabela: 'checkout_simulation_logs',
+      code: error.code ?? null,
+      message: error.message ?? null,
+      details: error.details ?? null,
+      hint: error.hint ?? null,
+    });
+    return { ok: false, code: String(error.code ?? ''), detail: String(error.message ?? '') };
+  } catch (err) {
+    console.error('[checkout] Erro de comunicação ao registrar a simulação', err);
+    return { ok: false, code: 'rede', detail: 'Falha de comunicação com o servidor.' };
   }
 }
 
@@ -634,7 +645,9 @@ function CheckoutPage() {
       const recorded = await recordSimulation(buildRow('completed', [], totals.totalCents));
       if (!recorded.ok) {
         setSubmissionKey(randomKey('tentativa'));
-        setSubmitError('Não foi possível registrar a simulação no servidor. Tente novamente.');
+        setSubmitError(
+          `Não foi possível registrar a simulação no servidor${recorded.code ? ` (código ${recorded.code})` : ''}. Tente novamente.`,
+        );
         return;
       }
 
