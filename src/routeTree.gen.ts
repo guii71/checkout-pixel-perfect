@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as Admin7RouteImport } from './routes/admin7'
 import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as AdminLoginRouteImport } from './routes/admin/login'
@@ -18,6 +19,11 @@ import { Route as ProdutoSlugRouteImport } from './routes/produto/$slug'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const Admin7Route = Admin7RouteImport.update({
+  id: '/admin7',
+  path: '/admin7',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CheckoutRoute = CheckoutRouteImport.update({
@@ -43,6 +49,7 @@ const ProdutoSlugRoute = ProdutoSlugRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admin7': typeof Admin7Route
   '/checkout': typeof CheckoutRoute
   '/admin/login': typeof AdminLoginRoute
   '/produto/$slug': typeof ProdutoSlugRoute
@@ -50,6 +57,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/admin7': typeof Admin7Route
   '/checkout': typeof CheckoutRoute
   '/admin/login': typeof AdminLoginRoute
   '/produto/$slug': typeof ProdutoSlugRoute
@@ -58,6 +66,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/admin7': typeof Admin7Route
   '/checkout': typeof CheckoutRoute
   '/admin/login': typeof AdminLoginRoute
   '/produto/$slug': typeof ProdutoSlugRoute
@@ -65,12 +74,20 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/checkout' | '/admin/login' | '/produto/$slug' | '/admin/'
+  fullPaths:
+    | '/'
+    | '/admin7'
+    | '/checkout'
+    | '/admin/login'
+    | '/produto/$slug'
+    | '/admin/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/checkout' | '/admin/login' | '/produto/$slug' | '/admin'
+  to:
+    '/' | '/admin7' | '/checkout' | '/admin/login' | '/produto/$slug' | '/admin'
   id:
     | '__root__'
     | '/'
+    | '/admin7'
     | '/checkout'
     | '/admin/login'
     | '/produto/$slug'
@@ -79,6 +96,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  Admin7Route: typeof Admin7Route
   CheckoutRoute: typeof CheckoutRoute
   AdminLoginRoute: typeof AdminLoginRoute
   ProdutoSlugRoute: typeof ProdutoSlugRoute
@@ -92,6 +110,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin7': {
+      id: '/admin7'
+      path: '/admin7'
+      fullPath: '/admin7'
+      preLoaderRoute: typeof Admin7RouteImport
       parentRoute: typeof rootRouteImport
     }
     '/checkout': {
@@ -127,6 +152,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  Admin7Route: Admin7Route,
   CheckoutRoute: CheckoutRoute,
   AdminLoginRoute: AdminLoginRoute,
   ProdutoSlugRoute: ProdutoSlugRoute,

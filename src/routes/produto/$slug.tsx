@@ -6,29 +6,32 @@ import {
   Box,
   Boxes,
   Building2,
-  CalendarDays,
   Camera,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Flag,
   Grid2X2,
   HandCoins,
-  Heart,
   Layers,
   MapPin,
-  MessageCircle,
-  Share2,
   ShieldCheck,
-  ShoppingCart,
   Smartphone,
   Star,
-  X,
   Zap,
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { Checkout } from '@/components/checkout';
 import { formatBRL, type ProductImageRow, type ProductRow } from '@/lib/products';
+import {
+  GalleryModal,
+  GalleryThumbnails,
+  NoticeModal,
+  PurchaseBar,
+  RecommendationCard,
+  StoreFooter,
+  StoreHeader,
+  type RecommendationItem,
+  type StoreImage,
+} from '@/components/store/StoreShell';
 
 export const Route = createFileRoute('/produto/$slug')({
   head: () => ({
@@ -46,29 +49,8 @@ const db = supabase as any;
 
 type Status = 'loading' | 'found' | 'notfound' | 'error';
 
-type RelatedProduct = {
-  id: string;
-  title: string;
-  slug: string;
-  priceCents: number;
-  image: string | null;
-};
-
 /** Texto neutro usado quando a informação não existe no banco: nunca inventa dado do produto. */
 const NEUTRAL = 'Não informado';
-
-const FOOTER_LINKS = [
-  'Ajuda',
-  'Dicas de segurança',
-  'Termos de uso',
-  'Política de privacidade',
-  'Propriedade intelectual',
-  'Mapa do site',
-  'Trabalhe conosco',
-  'Grupo OLX',
-  'ZAP imóveis',
-  'Viva Real',
-];
 
 /** Imagem principal primeiro; as demais seguem a ordem cadastrada (position). */
 function sortImages(rows: ProductImageRow[]): ProductImageRow[] {
@@ -98,94 +80,17 @@ function formatDate(value: string | null): string {
   return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-function StoreHeader({
-  onShare,
-  favorite,
-  onToggleFavorite,
-}: {
-  onShare?: () => void;
-  favorite?: boolean;
-  onToggleFavorite?: () => void;
-}) {
-  return (
-    <header className="site-header">
-      <a className="reference-brand" href="/" aria-label="Início da loja">
-        <span>o</span>
-        <span>l</span>
-        <span>x</span>
-      </a>
-      <span className="header-caption">Loja</span>
-      <div className="header-actions">
-        {onToggleFavorite && (
-          <button
-            aria-label={favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-            aria-pressed={Boolean(favorite)}
-            onClick={onToggleFavorite}
-          >
-            <Heart fill={favorite ? 'currentColor' : 'none'} />
-          </button>
-        )}
-        {onShare && (
-          <button aria-label="Compartilhar produto" onClick={onShare}>
-            <Share2 />
-          </button>
-        )}
-      </div>
-    </header>
-  );
-}
-
-function StoreFooter({ onLink }: { onLink: (text: string) => void }) {
-  return (
-    <footer className="site-footer">
-      {FOOTER_LINKS.map((text) => (
-        <button key={text} onClick={() => onLink(text)}>
-          {text}
-        </button>
-      ))}
-      <hr />
-      <p>Não é o site oficial da OLX e não oferece sua garantia.</p>
-    </footer>
-  );
-}
-
-function RecommendationCard({ item }: { item: RelatedProduct }) {
-  return (
-    <a
-      className="recommendation"
-      href={`/produto/${item.slug}`}
-      style={{ textDecoration: 'none', color: 'inherit' }}
-    >
-      <div className="recommendation-image">
-        {item.image ? (
-          <img
-            src={item.image}
-            alt={item.title}
-            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-          />
-        ) : (
-          <Smartphone size={83} />
-        )}
-        <Heart size={20} />
-      </div>
-      <h3>{item.title}</h3>
-      <h3>{formatBRL(item.priceCents)}</h3>
-    </a>
-  );
-}
-
 function ProductPage() {
   const { slug } = Route.useParams();
   const [status, setStatus] = useState<Status>('loading');
   const [product, setProduct] = useState<ProductRow | null>(null);
   const [images, setImages] = useState<ProductImageRow[]>([]);
-  const [related, setRelated] = useState<RelatedProduct[]>([]);
+  const [related, setRelated] = useState<RecommendationItem[]>([]);
   const [errorMessage, setErrorMessage] = useState('');
   const [selected, setSelected] = useState(0);
   const [gallery, setGallery] = useState(false);
   const [checkout, setCheckout] = useState(false);
   const [notice, setNotice] = useState('');
-  const [copied, setCopied] = useState(false);
   const [favorite, setFavorite] = useState(false);
   const [fullDescription, setFullDescription] = useState(false);
   const [cep, setCep] = useState('');
@@ -302,7 +207,6 @@ function ProductPage() {
   async function share() {
     try {
       await navigator.clipboard.writeText(location.href);
-      setCopied(true);
       setNotice('Link do produto copiado');
     } catch {
       setNotice('Compartilhar — cópia indisponível neste navegador');
@@ -313,12 +217,16 @@ function ProductPage() {
     setNotice(name);
   }
 
+  const ribbon = (
+    <div className="demo-ribbon">
+      Demonstração independente · sem vínculo com a OLX · sem cobranças
+    </div>
+  );
+
   if (status === 'loading') {
     return (
       <>
-        <div className="demo-ribbon">
-          Demonstração independente · sem vínculo com a OLX · sem cobranças
-        </div>
+        {ribbon}
         <StoreHeader />
         <main className="listing">
           <div className="product-main">
@@ -334,9 +242,7 @@ function ProductPage() {
   if (status === 'notfound') {
     return (
       <>
-        <div className="demo-ribbon">
-          Demonstração independente · sem vínculo com a OLX · sem cobranças
-        </div>
+        {ribbon}
         <StoreHeader />
         <main className="listing">
           <div className="product-main">
@@ -360,9 +266,7 @@ function ProductPage() {
   if (status === 'error' || !product) {
     return (
       <>
-        <div className="demo-ribbon">
-          Demonstração independente · sem vínculo com a OLX · sem cobranças
-        </div>
+        {ribbon}
         <StoreHeader />
         <main className="listing">
           <div className="product-main">
@@ -391,6 +295,11 @@ function ProductPage() {
   const stock = product.stock ?? 0;
   const available = product.available !== false && stock > 0;
   const current = images[selected] ?? images[0] ?? null;
+  const storeImages: StoreImage[] = images.map((image) => ({
+    id: image.id,
+    url: image.url,
+    alt: image.alt_text,
+  }));
   const description = product.description ?? '';
   const isLongDescription = description.length > 420;
   const shownDescription =
@@ -419,20 +328,14 @@ function ProductPage() {
     },
   ];
 
-  function previousImage() {
-    setSelected((value) => (value === 0 ? images.length - 1 : value - 1));
-  }
-
-  function nextImage() {
-    setSelected((value) => (value === images.length - 1 ? 0 : value + 1));
-  }
-
   return (
     <>
-      <div className="demo-ribbon">
-        Demonstração independente · sem vínculo com a OLX · sem cobranças
-      </div>
-      <StoreHeader onShare={share} favorite={favorite} onToggleFavorite={() => setFavorite(!favorite)} />
+      {ribbon}
+      <StoreHeader
+        onShare={share}
+        favorite={favorite}
+        onToggleFavorite={() => setFavorite(!favorite)}
+      />
       <main className="listing">
         <div className="product-main">
           <button
@@ -441,11 +344,7 @@ function ProductPage() {
             onClick={() => current && setGallery(true)}
           >
             {current ? (
-              <img
-                src={current.url}
-                alt={current.alt_text || product.title}
-                fetchPriority="high"
-              />
+              <img src={current.url} alt={current.alt_text || product.title} fetchPriority="high" />
             ) : (
               <span style={{ color: 'var(--muted-foreground)', fontSize: 14 }}>
                 Este produto ainda não tem imagens cadastradas.
@@ -461,44 +360,12 @@ function ProductPage() {
             )}
           </button>
 
-          {images.length > 1 && (
-            <div
-              style={{
-                display: 'flex',
-                gap: 8,
-                overflowX: 'auto',
-                padding: '12px 0 4px',
-              }}
-            >
-              {images.map((image, index) => (
-                <button
-                  key={image.id}
-                  aria-label={`Ver imagem ${index + 1} de ${images.length}`}
-                  aria-pressed={index === selected}
-                  onClick={() => setSelected(index)}
-                  style={{
-                    padding: 0,
-                    width: 72,
-                    height: 72,
-                    flex: '0 0 auto',
-                    borderRadius: 8,
-                    overflow: 'hidden',
-                    background: 'var(--muted)',
-                    border:
-                      index === selected
-                        ? '2px solid var(--primary)'
-                        : '1px solid var(--border)',
-                  }}
-                >
-                  <img
-                    src={image.url}
-                    alt={image.alt_text || `${product.title} — imagem ${index + 1}`}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
+          <GalleryThumbnails
+            images={storeImages}
+            activeIndex={selected}
+            onSelect={setSelected}
+            title={product.title}
+          />
 
           <section className="product-info">
             <h1>{product.title}</h1>
@@ -611,7 +478,10 @@ function ProductPage() {
                 Com o consórcio inteligente, você encontra a parcela ideal para garantir seu novo
                 produto no prazo que cabe no seu bolso! Simule agora e planeje a sua próxima compra!
               </p>
-              <button className="outline small" onClick={() => undocumented('Simular consórcio agora!')}>
+              <button
+                className="outline small"
+                onClick={() => undocumented('Simular consórcio agora!')}
+              >
                 Simular consórcio agora!
               </button>
             </section>
@@ -659,9 +529,7 @@ function ProductPage() {
 
           {moreSeen.length > 0 && (
             <section className="section-space">
-              <h2>
-                Mais vistos na sua região em {product.category || 'produtos'}
-              </h2>
+              <h2>Mais vistos na sua região em {product.category || 'produtos'}</h2>
               <div className="recommendation-track">
                 {moreSeen.map((item) => (
                   <RecommendationCard key={item.id} item={item} />
@@ -720,70 +588,46 @@ function ProductPage() {
 
       <StoreFooter onLink={undocumented} />
 
-      <div className="purchase-bar">
-        <div className="desktop-price">
-          <small>{product.title}</small>
-          <b>{formatBRL(finalCents)}</b>
-        </div>
-        <button className="primary" disabled={!available} onClick={() => setCheckout(true)}>
-          <ShoppingCart />
-          {available ? 'Comprar' : 'Indisponível'}
-        </button>
-        <button className="outline" onClick={() => undocumented('Chat')}>
-          <MessageCircle />
-          Chat
-        </button>
-      </div>
+      <PurchaseBar
+        title={product.title}
+        price={formatBRL(finalCents)}
+        disabled={!available}
+        buyLabel={available ? 'Comprar' : 'Indisponível'}
+        onBuy={() => setCheckout(true)}
+        onChat={() => undocumented('Chat')}
+      />
 
-      {checkout && <Checkout onClose={() => setCheckout(false)} image={current?.url ?? ''} product={{ id: product.id, slug: product.slug, title: product.title, priceCents: finalCents }} />}
-
-      {notice && (
-        <div className="modal-backdrop" onClick={() => setNotice('')}>
-          <section
-            className="notice-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={notice}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button className="close" aria-label="Fechar aviso" onClick={() => setNotice('')}>
-              <X />
-            </button>
-            <h2>{notice}</h2>
-            <p>
-              {notice.includes('copiado') || copied
-                ? 'O link deste produto foi copiado para a área de transferência.'
-                : 'Esta opção não está disponível no momento.'}
-            </p>
-            <button className="primary full" onClick={() => setNotice('')}>
-              Entendi
-            </button>
-          </section>
-        </div>
+      {checkout && (
+        <Checkout
+          onClose={() => setCheckout(false)}
+          image={current?.url ?? ''}
+          product={{
+            id: product.id,
+            slug: product.slug,
+            title: product.title,
+            priceCents: finalCents,
+          }}
+        />
       )}
 
-      {gallery && current && (
-        <div className="gallery" role="dialog" aria-modal="true" aria-label="Galeria do produto">
-          <button className="close" aria-label="Fechar galeria" onClick={() => setGallery(false)}>
-            <X />
-          </button>
-          <img src={current.url} alt={current.alt_text || product.title} />
-          <p>
-            Foto {selected + 1} de {images.length}
-          </p>
-          {images.length > 1 && (
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button className="outline small" aria-label="Imagem anterior" onClick={previousImage}>
-                <ChevronLeft />
-                Anterior
-              </button>
-              <button className="outline small" aria-label="Próxima imagem" onClick={nextImage}>
-                Próxima
-                <ChevronRight />
-              </button>
-            </div>
-          )}
-        </div>
+      <NoticeModal
+        notice={notice}
+        message={
+          notice.includes('copiado')
+            ? 'O link deste produto foi copiado para a área de transferência.'
+            : 'Esta opção não está disponível no momento.'
+        }
+        onClose={() => setNotice('')}
+      />
+
+      {gallery && (
+        <GalleryModal
+          images={storeImages}
+          activeIndex={selected}
+          title={product.title}
+          onClose={() => setGallery(false)}
+          onChange={setSelected}
+        />
       )}
     </>
   );
