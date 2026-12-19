@@ -219,8 +219,13 @@ async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
     // PGRST204 = coluna nova ainda fora do schema cache do PostgREST. Logo após a migration
     // o cache pode demorar alguns instantes: uma nova tentativa evita o erro falso.
     if (error && error.code === 'PGRST204') {
-      await wait(SCHEMA_CACHE_RETRY_MS);
-      ({ error } = await insert());
+      // O schema cache do PostgREST pode demorar a recarregar depois da migration:
+      // registra a coluna apontada no erro e tenta mais duas vezes antes de desistir.
+      console.warn('[checkout] Coluna fora do schema cache do PostgREST', error.message ?? null);
+      for (let attempt = 1; attempt <= 2 && error && error.code === 'PGRST204'; attempt += 1) {
+        await wait(SCHEMA_CACHE_RETRY_MS * attempt);
+        ({ error } = await insert());
+      }
     }
     if (!error) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
