@@ -1,0 +1,115 @@
+/* Base visual do checkout.
+   Não define cores novas: reaproveita os tokens do site principal (src/styles.css),
+   para manter a mesma paleta, tipografia, bordas, raios e espaçamentos. */
+
+.ck-page{min-height:100dvh;display:flex;flex-direction:column;background:var(--muted);color:var(--foreground);font-family:var(--font-sans);font-size:16px;line-height:1.45}
+.ck-page h1,.ck-page h2,.ck-page h3,.ck-page p{margin:0}
+.ck-page small{font-size:12px}
+.ck-page svg{flex-shrink:0;stroke-width:1.6}
+
+/* Cabeçalho */
+.ck-header{position:sticky;top:0;z-index:20;background:var(--background);border-bottom:1px solid var(--border)}
+.ck-header-inner{max-width:1120px;margin:auto;height:82px;display:flex;align-items:center;gap:22px;padding:0 24px}
+.ck-brand{font-weight:900;letter-spacing:-5px;font-size:42px;line-height:1;display:flex;align-items:center}
+.ck-brand span:first-child{color:var(--brand-orange)}
+.ck-brand span:nth-child(2){color:var(--brand-green);transform:translateY(-4px)}
+.ck-brand span:last-child{color:var(--primary)}
+.ck-header-caption{color:var(--muted-foreground);font-size:13px;margin-left:10px}
+.ck-header-note{margin-left:auto;display:flex;align-items:center;gap:7px;color:var(--muted-foreground);font-size:13px}
+
+/* Etapas */
+.ck-steps{background:var(--background);border-bottom:1px solid var(--border)}
+.ck-steps-list{list-style:none;margin:0 auto;padding:14px 24px;max-width:1120px;display:flex;align-items:center;gap:10px;overflow-x:auto;scrollbar-width:thin}
+.ck-step{display:flex;align-items:center;gap:9px;flex:0 0 auto;font-size:13px;font-weight:600;color:var(--muted-foreground)}
+.ck-step+.ck-step:before{content:'';width:22px;height:1px;background:var(--border);margin-right:4px}
+.ck-step-dot{width:25px;height:25px;border-radius:50%;border:1px solid var(--border);display:grid;place-items:center;font-size:12px;font-weight:600;background:var(--background);color:var(--muted-foreground)}
+.ck-step.current{color:var(--foreground)}
+.ck-step.current .ck-step-dot{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}
+.ck-step.done .ck-step-dot{background:var(--success);border-color:var(--success);color:var(--primary-foreground)}
+
+/* Corpo em duas colunas */
+.ck-main{flex:1;width:100%;max-width:1120px;margin:0 auto;padding:32px 24px 64px;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:54px;align-items:start}
+.ck-content{min-width:0;display:flex;flex-direction:column;gap:24px}
+.ck-aside{min-width:0;position:sticky;top:106px;display:flex;flex-direction:column;gap:24px}
+.ck-title{font-size:22px;line-height:1.35;font-weight:600}
+.ck-section-title{font-size:18px;font-weight:600;margin-bottom:16px}
+
+/* Cartões e blocos */
+.ck-card{background:var(--background);border:1px solid var(--border);border-radius:14px;padding:22px}
+.ck-card>.ck-section-title:first-child{margin-bottom:18px}
+.ck-row{display:flex;align-items:flex-start;gap:12px;font-size:14px}
+.ck-row>div{flex:1;min-width:0}
+.ck-divider{border:0;border-top:1px solid var(--border);margin:20px 0}
+.ck-muted{color:var(--muted-foreground)}
+.ck-tag{display:inline-block;background:var(--accent);color:var(--primary);padding:2px 10px;border-radius:5px;font-size:12px;font-weight:600}
+.ck-tag.success{background:var(--success-bg);color:var(--success)}
+
+/* Botões — mesma pill do site principal */
+.ck-button{min-height:50px;padding:11px 22px;display:inline-flex;align-items:center;justify-content:center;gap:9px;border-radius:30px;font-weight:600;font-size:16px;white-space:nowrap;cursor:pointer;border:1px solid transparent;background:none;color:inherit}
+.ck-button:focus-visible{outline:2px solid var(--primary);outline-offset:4px}
+.ck-button:disabled{opacity:.5;cursor:default}
+.ck-button.primary{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}
+.ck-button.primary:hover{filter:brightness(.92)}
+.ck-button.outline{border-color:var(--foreground);background:var(--background)}
+.ck-button.small{min-height:34px;font-size:14px;padding:5px 15px}
+.ck-button.full{width:100%}
+.ck-link{color:var(--primary);font-size:14px;font-weight:600;text-align:left;padding:0;background:none;border:0;cursor:pointer}
+.ck-link.underline{text-decoration:underline}
+
+/* Campos */
+.ck-field{display:block;margin-top:21px;font-size:16px}
+.ck-field:first-child{margin-top:0}
+.ck-field>span{display:block;margin-bottom:10px;font-size:14px;font-weight:600}
+.ck-field input{display:block;width:100%;border:1px solid var(--border);border-radius:12px;padding:13px 15px;height:51px;outline:none;background:var(--background);color:var(--foreground);font:inherit}
+.ck-field input:focus{border:2px solid var(--primary);padding:12px 14px}
+.ck-field input::placeholder{color:var(--muted-foreground)}
+.ck-field.invalid input{border-color:var(--danger)}
+.ck-field-error{display:block;margin-top:8px;color:var(--danger);font-size:13px}
+.ck-field-hint{display:block;margin-top:8px;color:var(--muted-foreground);font-size:12px}
+
+/* Resumo de valores */
+.ck-price-rows{font-size:14px}
+.ck-price-rows p{display:flex;justify-content:space-between;gap:14px;margin:7px 0}
+.ck-price-rows b{white-space:nowrap}
+.ck-price-rows .total{font-size:18px;padding-top:14px;border-top:1px solid var(--border);margin-top:14px}
+.ck-price-rows .discount{color:var(--success)}
+
+/* Estados: carregamento, erro e confirmação */
+.ck-skeleton{border-radius:8px;background:var(--border);opacity:.55;animation:ck-pulse 1.4s ease-in-out infinite}
+.ck-skeleton.line{height:14px;margin:10px 0}
+.ck-skeleton.block{height:96px;margin:16px 0}
+.ck-alert{display:flex;gap:12px;align-items:flex-start;padding:17px;border-radius:10px;font-size:14px;background:var(--muted)}
+.ck-alert.warning{background:var(--warning);color:var(--warning-text)}
+.ck-alert.error{border:1px solid var(--danger);color:var(--danger);background:var(--background)}
+.ck-alert.success{background:var(--success-bg);color:var(--success)}
+.ck-confirm{text-align:center;display:flex;flex-direction:column;align-items:center;gap:14px}
+.ck-confirm-icon{width:64px;height:64px;border-radius:50%;background:var(--success-bg);color:var(--success);display:grid;place-items:center}
+.ck-protocol{background:var(--muted);font-size:12px;font-weight:600;padding:15px 10px;border-radius:8px;width:100%}
+@keyframes ck-pulse{0%,100%{opacity:.55}50%{opacity:.25}}
+
+/* Rodapé */
+.ck-footer{background:var(--background);border-top:1px solid var(--border);padding:28px 20px;text-align:center}
+.ck-footer p{font-size:13px;color:var(--muted-foreground);line-height:1.8}
+
+/* Tablet */
+@media(max-width:1023px){
+  .ck-main{grid-template-columns:minmax(0,1fr);gap:24px;padding:24px 16px 48px}
+  .ck-aside{position:static}
+}
+
+/* Celular (Android e iOS) */
+@media(max-width:767px){
+  .ck-header-inner{height:82px;padding:0 16px;gap:14px}
+  .ck-brand{font-size:38px}
+  .ck-header-caption{font-size:10px;margin-left:2px}
+  .ck-header-note{font-size:11px}
+  .ck-steps-list{padding:12px 16px}
+  .ck-main{padding:20px 16px 40px}
+  .ck-card{padding:18px;border-radius:12px}
+  .ck-title{font-size:20px}
+  .ck-button{font-size:16px;padding:11px 15px}
+}
+
+@media(prefers-reduced-motion:reduce){
+  .ck-skeleton{animation:none}
+}
