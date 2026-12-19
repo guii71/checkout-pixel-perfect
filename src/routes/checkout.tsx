@@ -113,6 +113,7 @@ const DEMO_CARD: CardDraft = {
 };
 
 const SLOW_DELAY_MS = 4000;
+const SCHEMA_CACHE_RETRY_MS = 1500;
 
 const digits = (value: string): string => (value ?? '').replace(/\D/g, '');
 
@@ -213,7 +214,14 @@ type SimulationResult = { ok: boolean; code?: string; detail?: string };
 
 async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
   try {
-    const { error } = await (supabase as any).from('checkout_simulation_logs').insert(row);
+    const insert = () => (supabase as any).from('checkout_simulation_logs').insert(row);
+    let { error } = await insert();
+    // PGRST204 = coluna nova ainda fora do schema cache do PostgREST. Logo após a migration
+    // o cache pode demorar alguns instantes: uma nova tentativa evita o erro falso.
+    if (error && error.code === 'PGRST204') {
+      await wait(SCHEMA_CACHE_RETRY_MS);
+      ({ error } = await insert());
+    }
     if (!error) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
     if (error.code === '23505') return { ok: true };
