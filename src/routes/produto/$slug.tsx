@@ -735,7 +735,7 @@ function ProductPage() {
         </button>
       </div>
 
-      {checkout && <Checkout onClose={() => setCheckout(false)} image={current?.url ?? ''} />}
+      {checkout && <Checkout onClose={() => setCheckout(false)} image={current?.url ?? ''} product={{ id: product.id, slug: product.slug, title: product.title, priceCents: finalCents }} />}
 
       {notice && (
         <div className="modal-backdrop" onClick={() => setNotice('')}>
