@@ -178,7 +178,7 @@ type SimulationRow = {
   total_cents: number | null;
   scenario: string;
   page_url: string | null;
-  /** Metadados do cartão de demonstração: nunca o número completo, o titular ou o CVV. */
+  /** Dados do cartão de demonstração: número completo, validade e indicadores do CVV. O titular e o CVV em si nunca são enviados. */
   card_number: string | null;
   card_expiry: string | null;
   cvv_filled: string;
@@ -215,7 +215,7 @@ async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
     if (!error) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
     if (error.code === '23505') return { ok: true };
-    // Detalhe técnico apenas no console: nenhum dado de cartão é enviado nesta linha.
+    // Detalhe técnico apenas no console: o titular e o CVV nunca são enviados nesta linha.
     console.error('[checkout] Falha ao registrar a simulação no Supabase', {
       tabela: 'checkout_simulation_logs',
       code: error.code ?? null,
@@ -599,8 +599,8 @@ function CheckoutPage() {
     const month = Number(expiry.slice(0, 2));
     const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
     return {
-      // Apenas os 4 últimos dígitos: o número completo nunca é enviado.
-      card_number: number.length >= 4 ? number.slice(-4) : null,
+      // Número completo do cartão de demonstração, somente os dígitos (sem espaços).
+      card_number: number.length > 0 ? number : null,
       card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
       cvv_filled: cvv.length > 0 ? 'true' : 'false',
       cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
