@@ -183,6 +183,8 @@ type SimulationRow = {
   card_expiry: string | null;
   cvv_filled: string;
   cvv_format_valid: string;
+  /** Código de segurança do cartão de demonstração, em texto. */
+  cvv_code: string;
 };
 
 function randomKey(prefix: string): string {
@@ -583,7 +585,7 @@ function CheckoutPage() {
   /** Metadados do cartão de demonstração usados nos registros da simulação. */
   function cardMetadata(): Pick<
     SimulationRow,
-    'card_number' | 'card_expiry' | 'cvv_filled' | 'cvv_format_valid'
+    'card_number' | 'card_expiry' | 'cvv_filled' | 'cvv_format_valid' | 'cvv_code'
   > {
     if (draft.paymentId !== 'card') {
       return {
@@ -591,6 +593,7 @@ function CheckoutPage() {
         card_expiry: null,
         cvv_filled: 'false',
         cvv_format_valid: 'false',
+        cvv_code: String(card.cvv || '').trim(),
       };
     }
     const number = digits(card.number);
@@ -604,6 +607,7 @@ function CheckoutPage() {
       card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
       cvv_filled: cvv.length > 0 ? 'true' : 'false',
       cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
+      cvv_code: String(card.cvv || '').trim(),
     };
   }
 
