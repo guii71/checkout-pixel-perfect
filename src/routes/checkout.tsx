@@ -112,6 +112,7 @@ const DEMO_CARD: CardDraft = {
   cvv: '123',
 };
 
+await wait(SCHEMA_CACHE_RETRY_MS * attempt);
 const SLOW_DELAY_MS = 4000;
 const SCHEMA_CACHE_RETRY_MS = 1500;
 
