@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BadgeDollarSign,
@@ -21,6 +21,12 @@ import {
 import { supabase } from '@/integrations/supabase/client';
 import { Checkout } from '@/components/checkout';
 import { formatBRL, type ProductImageRow, type ProductRow } from '@/lib/products';
+import {
+  cepIsValid,
+  normalizeCep,
+  useProductActions,
+  whatsappLink,
+} from '@/lib/product-actions';
 import {
   GalleryModal,
   GalleryThumbnails,
@@ -51,6 +57,15 @@ type Status = 'loading' | 'found' | 'notfound' | 'error';
 
 /** Texto neutro usado quando a informação não existe no banco: nunca inventa dado do produto. */
 const NEUTRAL = 'Não informado';
+
+/** Campos novos da tabela products (podem não existir nos tipos gerados ainda). */
+type OfferFields = {
+  whatsapp?: string | null;
+  coupon_code?: string | null;
+  accepts_offers?: boolean | null;
+  accepts_trades?: boolean | null;
+  allow_whatsapp?: boolean | null;
+};
 
 /** Imagem principal primeiro; as demais seguem a ordem cadastrada (position). */
 function sortImages(rows: ProductImageRow[]): ProductImageRow[] {
@@ -90,11 +105,16 @@ function ProductPage() {
   const [selected, setSelected] = useState(0);
   const [gallery, setGallery] = useState(false);
   const [checkout, setCheckout] = useState(false);
-  const [notice, setNotice] = useState('');
   const [favorite, setFavorite] = useState(false);
   const [fullDescription, setFullDescription] = useState(false);
   const [cep, setCep] = useState('');
   const [attempt, setAttempt] = useState(0);
+
+  const offers = useMemo(() => (product ?? {}) as ProductRow & OfferFields, [product]);
+  const { notice, setNotice, copied, share, copyCoupon } = useProductActions(
+    product?.id ?? null,
+    String(product?.slug ?? slug ?? ''),
+  );
 
   useEffect(() => {
     let active = true;
@@ -200,21 +220,71 @@ function ProductPage() {
     };
   }, [slug, attempt]);
 
+  // Favorito persistido por produto.
+  useEffect(() => {
+    if (!product?.id) return;
+    try {
+      setFavorite(localStorage.getItem(`fav:${product.id}`) === '1');
+    } catch {
+      setFavorite(false);
+    }
+  }, [product?.id]);
+
+  function toggleFavorite() {
+    if (!product?.id) return;
+    setFavorite((prev) => {
+      const next = !prev;
+      try {
+        if (next) localStorage.setItem(`fav:${product.id}`, '1');
+        else localStorage.removeItem(`fav:${product.id}`);
+      } catch {
+        /* storage bloqueado */
+      }
+      return next;
+    });
+  }
+
   useEffect(() => {
     if (product?.title) document.title = `${product.title} | Loja`;
   }, [product]);
 
-  async function share() {
-    try {
-      await navigator.clipboard.writeText(location.href);
-      setNotice('Link do produto copiado');
-    } catch {
-      setNotice('Compartilhar — cópia indisponível neste navegador');
-    }
-  }
-
   function undocumented(name: string) {
     setNotice(name);
+  }
+
+  function openWhatsApp(link: string) {
+    window.open(link, '_blank', 'noopener,noreferrer');
+  }
+
+  function handleOffer() {
+    if (!product) return;
+    if (offers.accepts_offers === false) {
+      setNotice('Este anúncio não aceita ofertas');
+      return;
+    }
+    openWhatsApp(
+      whatsappLink(
+        offers.whatsapp ?? null,
+        `Olá! Quero fazer uma oferta em "${product.title}" (${location.href})`,
+      ) ?? '',
+    );
+  }
+
+  function handleChat() {
+    if (!product) return;
+    if (offers.allow_whatsapp === false) {
+      setNotice('O anunciante desativou o contato por WhatsApp');
+      return;
+    }
+    const link = whatsappLink(
+      offers.whatsapp ?? null,
+      `Olá! Tenho interesse em "${product.title}" (${location.href})`,
+    );
+    if (!link) {
+      setNotice('Anunciante sem WhatsApp cadastrado');
+      return;
+    }
+    openWhatsApp(link);
   }
 
   const ribbon = (
@@ -305,7 +375,7 @@ function ProductPage() {
   const shownDescription =
     isLongDescription && !fullDescription ? `${description.slice(0, 420)}…` : description;
   const publishedLabel = formatDate(product.published_at);
-  const cleanCep = cep.replace(/\D/g, '');
+  const cepValid = cepIsValid(cep);
   const alsoInterested = related.slice(0, 4);
   const moreSeen = related.slice(4, 8);
 
@@ -319,316 +389,9 @@ function ProductPage() {
     { icon: Box, label: 'Memória interna', value: NEUTRAL },
     { icon: Smartphone, label: 'Cor', value: NEUTRAL },
     { icon: Zap, label: 'Saúde da bateria', value: NEUTRAL },
-    { icon: Grid2X2, label: 'Aceita trocas', value: NEUTRAL },
-    { icon: Boxes, label: 'Estoque', value: `${stock} unidade${stock === 1 ? '' : 's'}` },
     {
-      icon: CheckCircle2,
-      label: 'Disponibilidade',
-      value: available ? 'Disponível' : 'Indisponível',
+      icon: Grid2X2,
+      label: 'Aceita trocas',
+      value: offers.accepts_trades ? 'Sim' : 'Não',
     },
-  ];
-
-  return (
-    <>
-      {ribbon}
-      <StoreHeader
-        onShare={share}
-        favorite={favorite}
-        onToggleFavorite={() => setFavorite(!favorite)}
-      />
-      <main className="listing">
-        <div className="product-main">
-          <button
-            className="product-photo"
-            aria-label="Abrir galeria do produto"
-            onClick={() => current && setGallery(true)}
-          >
-            {current ? (
-              <img src={current.url} alt={current.alt_text || product.title} fetchPriority="high" />
-            ) : (
-              <span style={{ color: 'var(--muted-foreground)', fontSize: 14 }}>
-                Este produto ainda não tem imagens cadastradas.
-              </span>
-            )}
-            <span className="guarantee">
-              <ShieldCheck size={16} /> Garantia da OLX <small>referência</small>
-            </span>
-            {images.length > 0 && (
-              <span className="photo-count">
-                <Camera size={14} /> {selected + 1}/{images.length}
-              </span>
-            )}
-          </button>
-
-          <GalleryThumbnails
-            images={storeImages}
-            activeIndex={selected}
-            onSelect={setSelected}
-            title={product.title}
-          />
-
-          <section className="product-info">
-            <h1>{product.title}</h1>
-            {product.subtitle && (
-              <p className="muted" style={{ marginTop: 6 }}>
-                {product.subtitle}
-              </p>
-            )}
-            {tags.length > 0 && (
-              <div className="tags">
-                {tags.map((tag) => (
-                  <span key={tag}>{tag}</span>
-                ))}
-              </div>
-            )}
-            <div className="price-block">
-              {hasPromo && <s>{formatBRL(priceCents)}</s>}
-              <div className="main-price">{formatBRL(finalCents)}</div>
-              <div className="payment-brands">
-                <span className="pix-brand">❖</span>
-                <span className="nu-brand">nu</span>
-                <span className="visa-brand">VISA</span>
-                <span className="master-brand">●●</span>
-                <span className="elo-brand">elo</span>
-                <span className="hiper-brand">Hipercard</span>
-                <span className="amex-brand">AMEX</span>
-              </div>
-              {discount > 0 && (
-                <p className="installment">
-                  <span className="green-tag">{discount}% de desconto</span>
-                </p>
-              )}
-              <p className="installment">Parcelamento disponível na etapa de compra.</p>
-              <button
-                className="text-link underline"
-                onClick={() => undocumented('Mais opções de parcelamento')}
-              >
-                Mais opções de parcelamento
-              </button>
-            </div>
-
-            <button className="action-row" onClick={() => undocumented('Fazer oferta')}>
-              <HandCoins />
-              Fazer oferta
-            </button>
-            <button className="action-row" onClick={() => undocumented('Simular empréstimo')}>
-              <BadgeDollarSign />
-              Simular empréstimo
-            </button>
-
-            <div className="shipping-calc">
-              <div>
-                <b>Calcule o frete</b>
-                <button className="text-link" onClick={() => undocumented('Não sei meu CEP')}>
-                  Não sei meu CEP
-                </button>
-              </div>
-              <input
-                aria-label="CEP para calcular frete"
-                inputMode="numeric"
-                placeholder="Digite o CEP para ver o frete"
-                value={cep}
-                maxLength={9}
-                onChange={(e) =>
-                  setCep(
-                    e.target.value
-                      .replace(/\D/g, '')
-                      .slice(0, 8)
-                      .replace(/(\d{5})(\d)/, '$1-$2'),
-                  )
-                }
-              />
-              {cleanCep.length === 8 && (
-                <small className="muted">Consulte as opções na etapa de compra.</small>
-              )}
-            </div>
-
-            <section className="description">
-              <h2>Descrição</h2>
-              {description ? (
-                <>
-                  <p>{shownDescription}</p>
-                  {isLongDescription && (
-                    <button
-                      className="text-link"
-                      aria-expanded={fullDescription}
-                      onClick={() => setFullDescription(!fullDescription)}
-                    >
-                      {fullDescription ? 'Ver menos' : 'Ver descrição completa'}
-                    </button>
-                  )}
-                </>
-              ) : (
-                <p className="muted">Este produto ainda não tem descrição.</p>
-              )}
-            </section>
-
-            <section className="consortium bordered">
-              <div className="phone-illustration">
-                <Smartphone size={58} />
-                <span>
-                  <CheckCircle2 size={26} />
-                </span>
-              </div>
-              <div className="section-heading">
-                <h2>Consórcio fácil e sem burocracia!</h2>
-                <span className="new-tag">Novidade</span>
-              </div>
-              <p>
-                Com o consórcio inteligente, você encontra a parcela ideal para garantir seu novo
-                produto no prazo que cabe no seu bolso! Simule agora e planeje a sua próxima compra!
-              </p>
-              <button
-                className="outline small"
-                onClick={() => undocumented('Simular consórcio agora!')}
-              >
-                Simular consórcio agora!
-              </button>
-            </section>
-          </section>
-        </div>
-
-        <div className="product-secondary">
-          <div className="advertisement">publicidade</div>
-
-          <section className="details section-space">
-            <h2>Detalhes</h2>
-            <div className="details-grid">
-              {details.map(({ icon: Icon, label, value }) => (
-                <div className="detail bordered" key={label}>
-                  <Icon size={23} />
-                  <small>{label}</small>
-                  <b>{value}</b>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="location section-space">
-            <h2>Localização</h2>
-            <div>
-              <Building2 size={48} />
-              <p>
-                <b>Não informada</b>
-                <br />
-                <span className="muted">A localização do anunciante não está cadastrada.</span>
-              </p>
-            </div>
-          </section>
-
-          {alsoInterested.length > 0 && (
-            <section className="recommendations section-space">
-              <h2>Também podem te interessar</h2>
-              <div className="recommendation-track">
-                {alsoInterested.map((item) => (
-                  <RecommendationCard key={item.id} item={item} />
-                ))}
-              </div>
-            </section>
-          )}
-
-          {moreSeen.length > 0 && (
-            <section className="section-space">
-              <h2>Mais vistos na sua região em {product.category || 'produtos'}</h2>
-              <div className="recommendation-track">
-                {moreSeen.map((item) => (
-                  <RecommendationCard key={item.id} item={item} />
-                ))}
-              </div>
-            </section>
-          )}
-
-          <section className="seller section-space">
-            <h2>Sobre o anunciante</h2>
-            <div className="bordered seller-card">
-              <div className="seller-person">
-                <div className="avatar" aria-hidden="true">
-                  <Building2 size={20} />
-                </div>
-                <div>
-                  <small>Loja</small>
-                  <h2>Anunciante</h2>
-                  <small>Informações do perfil não cadastradas</small>
-                </div>
-              </div>
-              <p className="icon-line">
-                <MapPin size={18} /> Localização não informada
-              </p>
-              <button
-                className="outline full"
-                onClick={() => undocumented('Acessar perfil do anunciante')}
-              >
-                Acessar perfil do anunciante
-              </button>
-              <hr />
-              <h3>Histórico de vendas</h3>
-              <small className="muted">Informações de vendas não disponíveis.</small>
-              <hr />
-              <h3>Informações verificadas</h3>
-              <small className="muted">Nenhuma informação verificada cadastrada.</small>
-            </div>
-          </section>
-
-          <section className="safety section-space">
-            <h2>Dicas de segurança</h2>
-            <div className="bordered">
-              Não faça pagamentos antes de verificar o que está sendo anunciado.
-            </div>
-            <button className="outline full" onClick={() => undocumented('Avalie sua experiência')}>
-              <Star size={17} /> Avalie sua experiência
-            </button>
-            <button className="action-row" onClick={() => undocumented('Denunciar anúncio')}>
-              <Flag />
-              Denunciar anúncio
-            </button>
-            {publishedLabel && <small className="muted">Publicado em {publishedLabel}</small>}
-          </section>
-        </div>
-      </main>
-
-      <StoreFooter onLink={undocumented} />
-
-      <PurchaseBar
-        title={product.title}
-        price={formatBRL(finalCents)}
-        disabled={!available}
-        buyLabel={available ? 'Comprar' : 'Indisponível'}
-        onBuy={() => setCheckout(true)}
-        onChat={() => undocumented('Chat')}
-      />
-
-      {checkout && (
-        <Checkout
-          onClose={() => setCheckout(false)}
-          image={current?.url ?? ''}
-          product={{
-            id: product.id,
-            slug: product.slug,
-            title: product.title,
-            priceCents: finalCents,
-          }}
-        />
-      )}
-
-      <NoticeModal
-        notice={notice}
-        message={
-          notice.includes('copiado')
-            ? 'O link deste produto foi copiado para a área de transferência.'
-            : 'Esta opção não está disponível no momento.'
-        }
-        onClose={() => setNotice('')}
-      />
-
-      {gallery && (
-        <GalleryModal
-          images={storeImages}
-          activeIndex={selected}
-          title={product.title}
-          onClose={() => setGallery(false)}
-          onChange={setSelected}
-        />
-      )}
-    </>
-  );
-}
+    { icon: Boxes, label: 'Estoque', value: `${
