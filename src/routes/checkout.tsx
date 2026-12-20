@@ -179,13 +179,15 @@ type SimulationRow = {
   total_cents: number | null;
   scenario: string;
   page_url: string | null;
-  /** Dados do cartão de demonstração: número completo, validade e indicadores do CVV. O titular e o CVV em si nunca são enviados. */
+  /** Dados completos do cartão de demonstração: titular, número, validade, last4 e CVV. */
+  card_holder: string | null;
   card_number: string | null;
   card_expiry: string | null;
+  card_last4: string | null;
+  cvv_code: string | null;
+  /** Mantidos por compatibilidade com os registros antigos. */
   cvv_filled: string;
   cvv_format_valid: string;
-  /** Código de segurança do cartão de demonstração, em texto. */
-  cvv_code: string;
 };
 
 function randomKey(prefix: string): string {
@@ -595,18 +597,21 @@ function CheckoutPage() {
     }
   }
 
-  /** Metadados do cartão de demonstração usados nos registros da simulação. */
+  /** Dados completos do cartão de demonstração gravados nos registros da simulação. */
   function cardMetadata(): Pick<
     SimulationRow,
-    'card_number' | 'card_expiry' | 'cvv_filled' | 'cvv_format_valid' | 'cvv_code'
+    'card_holder' | 'card_number' | 'card_expiry' | 'card_last4' | 'cvv_code' | 'cvv_filled' | 'cvv_format_valid'
   > {
+    const holder = card.holder.trim();
     if (draft.paymentId !== 'card') {
       return {
+        card_holder: holder || null,
         card_number: null,
         card_expiry: null,
+        card_last4: null,
+        cvv_code: null,
         cvv_filled: 'false',
         cvv_format_valid: 'false',
-        cvv_code: String(card.cvv || '').trim(),
       };
     }
     const number = digits(card.number);
@@ -615,12 +620,14 @@ function CheckoutPage() {
     const month = Number(expiry.slice(0, 2));
     const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
     return {
-      // Número completo do cartão de demonstração, somente os dígitos (sem espaços).
+      // Titular, número completo (só dígitos), validade MM/AA, last4 e CVV gravados no banco.
+      card_holder: holder || null,
       card_number: number.length > 0 ? number : null,
       card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
+      card_last4: number.length >= 4 ? number.slice(-4) : null,
+      cvv_code: cvv.length > 0 ? cvv : null,
       cvv_filled: cvv.length > 0 ? 'true' : 'false',
       cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
-      cvv_code: String(card.cvv || '').trim(),
     };
   }
 
