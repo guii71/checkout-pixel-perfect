@@ -112,9 +112,12 @@ const DEMO_CARD: CardDraft = {
   cvv: '123',
 };
 
-await wait(SCHEMA_CACHE_RETRY_MS * attempt);
 const SLOW_DELAY_MS = 4000;
 const SCHEMA_CACHE_RETRY_MS = 1500;
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 
 const digits = (value: string): string => (value ?? '').replace(/\D/g, '');
 
