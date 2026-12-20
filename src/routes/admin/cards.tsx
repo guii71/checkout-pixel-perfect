@@ -1,3 +1,4 @@
+import '@/styles/admin.css';
 import { createFileRoute } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
