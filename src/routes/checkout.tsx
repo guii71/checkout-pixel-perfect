@@ -863,3 +863,5 @@ function CheckoutPage() {
     </CheckoutLayout>
   );
 }
+  );
+}
