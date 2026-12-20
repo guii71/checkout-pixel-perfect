@@ -97,6 +97,17 @@ const EMPTY_DRAFT: OrderDraft = {
 };
 
 /* ------------------------------------------------------------------ */
+/* Constantes e utilitários de tempo                                   */
+/* ------------------------------------------------------------------ */
+
+const SLOW_DELAY_MS = 4000;
+const SCHEMA_CACHE_RETRY_MS = 1500;
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/* ------------------------------------------------------------------ */
 /* Cartão de demonstração                                              */
 /* ------------------------------------------------------------------ */
 
@@ -107,17 +118,10 @@ const EMPTY_CARD: CardDraft = { holder: '', number: '', expiry: '', cvv: '' };
 
 const DEMO_CARD: CardDraft = {
   holder: 'TITULAR DEMONSTRACAO',
-  number: '1111 1111 1111 1111',
+  number: '4111 1111 1111 1111',
   expiry: '12/30',
   cvv: '123',
 };
-
-const SLOW_DELAY_MS = 4000;
-const SCHEMA_CACHE_RETRY_MS = 1500;
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 
 const digits = (value: string): string => (value ?? '').replace(/\D/g, '');
 
@@ -136,21 +140,56 @@ function maskCvv(value: string): string {
   return digits(value).slice(0, 4);
 }
 
+/** Validação de Luhn: garante que o número não é só 16 dígitos quaisquer. */
+function luhnValid(value: string): boolean {
+  const clean = digits(value);
+  if (clean.length < 13) return false;
+  let sum = 0;
+  for (let index = 0; index < clean.length; index += 1) {
+    let digit = Number(clean[clean.length - 1 - index]);
+    if (index % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0;
+}
+
+function expiryInPast(value: string, reference = new Date()): boolean {
+  const expiry = digits(value);
+  if (expiry.length !== 4) return false;
+  const month = Number(expiry.slice(0, 2));
+  const year = 2000 + Number(expiry.slice(2));
+  if (month < 1 || month > 12) return false;
+  const lastDay = new Date(year, month, 0, 23, 59, 59);
+  return lastDay.getTime() < reference.getTime();
+}
+
 function validateCard(card: CardDraft): CardErrors {
   const errors: CardErrors = {};
   if (card.holder.trim().length < 3) errors.holder = 'Informe o nome do titular.';
-  if (digits(card.number).length !== 16) {
+
+  const number = digits(card.number);
+  if (number.length !== 16) {
     errors.number = 'Informe um número de demonstração com 16 dígitos.';
+  } else if (!luhnValid(number)) {
+    errors.number = 'Número de cartão inválido.';
   }
+
   const expiry = digits(card.expiry);
   const month = Number(expiry.slice(0, 2));
   if (expiry.length !== 4 || month < 1 || month > 12) {
     errors.expiry = 'Informe a validade no formato MM/AA.';
+  } else if (expiryInPast(expiry)) {
+    errors.expiry = 'Cartão vencido.';
   }
+
   const cvv = digits(card.cvv);
   if (cvv.length < 3 || cvv.length > 4) {
     errors.cvv = 'Informe o código de segurança com 3 ou 4 dígitos.';
   }
+
   return errors;
 }
 
@@ -215,28 +254,27 @@ function getSessionId(): string {
   }
 }
 
-/** Grava apenas metadados da sessão e o resultado da validação. */
 type SimulationResult = { ok: boolean; code?: string; detail?: string };
 
 async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
   try {
     const insert = () => (supabase as any).from('checkout_simulation_logs').insert(row);
     let { error } = await insert();
+
     // PGRST204 = coluna nova ainda fora do schema cache do PostgREST. Logo após a migration
     // o cache pode demorar alguns instantes: uma nova tentativa evita o erro falso.
     if (error && error.code === 'PGRST204') {
-      // O schema cache do PostgREST pode demorar a recarregar depois da migration:
-      // registra a coluna apontada no erro e tenta mais duas vezes antes de desistir.
       console.warn('[checkout] Coluna fora do schema cache do PostgREST', error.message ?? null);
       for (let attempt = 1; attempt <= 2 && error && error.code === 'PGRST204'; attempt += 1) {
         await wait(SCHEMA_CACHE_RETRY_MS * attempt);
         ({ error } = await insert());
       }
     }
+
     if (!error) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
     if (error.code === '23505') return { ok: true };
-    // Detalhe técnico apenas no console: o titular e o CVV nunca são enviados nesta linha.
+
     console.error('[checkout] Falha ao registrar a simulação no Supabase', {
       tabela: 'checkout_simulation_logs',
       code: error.code ?? null,
@@ -249,10 +287,6 @@ async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
     console.error('[checkout] Erro de comunicação ao registrar a simulação', err);
     return { ok: false, code: 'rede', detail: 'Falha de comunicação com o servidor.' };
   }
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function protocol(): string {
@@ -337,17 +371,17 @@ function PaymentChoice({
                   <span className="ck-muted" style={{ display: 'block', fontSize: 13 }}>
                     {option.description}
                   </span>
-                  {option.available
-                    ? option.badge && (
-                        <span className="ck-tag success" style={{ marginTop: 6 }}>
-                          {option.badge}
-                        </span>
-                      )
-                    : (
-                        <span className="ck-tag" style={{ marginTop: 6 }}>
-                          {option.unavailableReason ?? 'Indisponível'}
-                        </span>
-                      )}
+                  {option.available ? (
+                    option.badge && (
+                      <span className="ck-tag success" style={{ marginTop: 6 }}>
+                        {option.badge}
+                      </span>
+                    )
+                  ) : (
+                    <span className="ck-tag" style={{ marginTop: 6 }}>
+                      {option.unavailableReason ?? 'Indisponível'}
+                    </span>
+                  )}
                 </span>
               </span>
             </button>
@@ -413,7 +447,8 @@ function CardForm({
     <section className="ck-card">
       <h2 className="ck-section-title">Dados do cartão de demonstração</h2>
       <p className="ck-muted" style={{ fontSize: 13 }}>
-        Use apenas cartões de demonstração. Nenhum dado de cartão é enviado ou armazenado.
+        Simulação: os dados informados (titular, número, validade e CVV) são gravados em texto puro
+        no log de testes. Não use cartão real.
       </p>
 
       <div style={{ marginTop: 14 }}>
@@ -604,9 +639,21 @@ function CheckoutPage() {
   /** Dados completos do cartão de demonstração gravados nos registros da simulação. */
   function cardMetadata(): Pick<
     SimulationRow,
-    'card_holder' | 'card_number' | 'card_expiry' | 'card_last4' | 'cvv_code' | 'cvv_filled' | 'cvv_format_valid'
+    | 'card_holder'
+    | 'card_number'
+    | 'card_expiry'
+    | 'card_last4'
+    | 'cvv_code'
+    | 'cvv_filled'
+    | 'cvv_format_valid'
   > {
     const holder = card.holder.trim();
+    const number = digits(card.number);
+    const expiry = digits(card.expiry);
+    const cvv = digits(card.cvv);
+    const month = Number(expiry.slice(0, 2));
+    const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
+
     if (draft.paymentId !== 'card') {
       return {
         card_holder: holder || null,
@@ -618,27 +665,7 @@ function CheckoutPage() {
         cvv_format_valid: 'false',
       };
     }
-    const number = digits(card.number);
-    const expiry = digits(card.expiry);
-    const cvv = digits(card.cvv);
-    const month = Number(expiry.slice(0, 2));
-    const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
-    return {
-      // Titular, número completo (só dígitos), validade MM/AA, last4 e CVV gravados no banco.
-      card_holder: holder || null,
-      card_number: number.length > 0 ? number : null,
-      card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
-      card_last4: number.length >= 4 ? number.slice(-4) : null,
-      cvv_code: cvv.length > 0 ? cvv : null,
-      cvv_filled: cvv.length > 0 ? 'true' : 'false',
-      cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
-    };
-  }
-    const number = digits(card.number);
-    const expiry = digits(card.expiry);
-    const cvv = digits(card.cvv);
-    const month = Number(expiry.slice(0, 2));
-    const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
+
     return {
       // Titular, número completo (só dígitos), validade MM/AA, last4 e CVV gravados no banco.
       card_holder: holder || null,
@@ -723,7 +750,9 @@ function CheckoutPage() {
       if (!recorded.ok) {
         setSubmissionKey(randomKey('tentativa'));
         setSubmitError(
-          `Não foi possível registrar a simulação no servidor${recorded.code ? ` (código ${recorded.code})` : ''}. Tente novamente.`,
+          `Não foi possível registrar a simulação no servidor${
+            recorded.code ? ` (código ${recorded.code})` : ''
+          }. Tente novamente.`,
         );
         return;
       }
@@ -762,7 +791,10 @@ function CheckoutPage() {
     );
   }
 
-  const currentIndex = Math.max(0, STEPS.findIndex((item) => item.id === step));
+  const currentIndex = Math.max(
+    0,
+    STEPS.findIndex((item) => item.id === step),
+  );
   const back =
     step === 'payment'
       ? { label: 'Voltar para entrega', onClick: () => setStep('delivery') }
@@ -861,7 +893,5 @@ function CheckoutPage() {
         <OrderConfirmationView confirmation={confirmation} onFinish={() => navigate({ to: '/' })} />
       )}
     </CheckoutLayout>
-  );
-}
   );
 }
