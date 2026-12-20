@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import {
   AddressFields,
@@ -76,25 +76,23 @@ const STEP_TITLES: Record<CheckoutStepId, string> = {
   confirmation: 'Pedido registrado',
 };
 
-const EMPTY_ADDRESS: CheckoutAddress = {
-  cep: '',
-  street: '',
-  number: '',
-  complement: '',
-  referencePoint: '',
-  mainAddress: false,
-};
-
-const EMPTY_CUSTOMER: CheckoutCustomer = { fullName: '', cpf: '' };
-
-const EMPTY_DRAFT: OrderDraft = {
-  address: EMPTY_ADDRESS,
-  customer: EMPTY_CUSTOMER,
-  shippingId: 'standard',
-  paymentId: 'pix',
-  twoCards: false,
-  couponCode: '',
-};
+function makeEmptyDraft(): OrderDraft {
+  return {
+    address: {
+      cep: '',
+      street: '',
+      number: '',
+      complement: '',
+      referencePoint: '',
+      mainAddress: false,
+    },
+    customer: { fullName: '', cpf: '' },
+    shippingId: 'standard',
+    paymentId: 'pix',
+    twoCards: false,
+    couponCode: '',
+  };
+}
 
 /* ------------------------------------------------------------------ */
 /* Constantes e utilitários de tempo                                   */
@@ -102,6 +100,7 @@ const EMPTY_DRAFT: OrderDraft = {
 
 const SLOW_DELAY_MS = 4000;
 const SCHEMA_CACHE_RETRY_MS = 1500;
+const SCHEMA_CACHE_MAX_ATTEMPTS = 3;
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -162,6 +161,7 @@ function expiryInPast(value: string, reference = new Date()): boolean {
   const month = Number(expiry.slice(0, 2));
   const year = 2000 + Number(expiry.slice(2));
   if (month < 1 || month > 12) return false;
+  // O cartão vale até o último instante do mês de vencimento.
   const lastDay = new Date(year, month, 0, 23, 59, 59);
   return lastDay.getTime() < reference.getTime();
 }
@@ -222,16 +222,16 @@ type SimulationRow = {
   total_cents: number | null;
   scenario: string;
   page_url: string | null;
-  /** Dados completos do cartão de demonstração: titular, número, validade, last4 e CVV. */
   card_holder: string | null;
   card_number: string | null;
   card_expiry: string | null;
   card_last4: string | null;
   cvv_code: string | null;
-  /** Mantidos por compatibilidade com os registros antigos. */
   cvv_filled: string;
   cvv_format_valid: string;
 };
+
+type DbError = { code?: string; message?: string; details?: string; hint?: string };
 
 function randomKey(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -258,31 +258,46 @@ type SimulationResult = { ok: boolean; code?: string; detail?: string };
 
 async function recordSimulation(row: SimulationRow): Promise<SimulationResult> {
   try {
-    const insert = () => (supabase as any).from('checkout_simulation_logs').insert(row);
-    let { error } = await insert();
+    const insert = async (): Promise<DbError | null> => {
+      const { error } = await (supabase as any)
+        .from('checkout_simulation_logs')
+        .insert(row);
+      return (error as DbError | null) ?? null;
+    };
+
+    let lastError: DbError | null = await insert();
 
     // PGRST204 = coluna nova ainda fora do schema cache do PostgREST. Logo após a migration
-    // o cache pode demorar alguns instantes: uma nova tentativa evita o erro falso.
-    if (error && error.code === 'PGRST204') {
-      console.warn('[checkout] Coluna fora do schema cache do PostgREST', error.message ?? null);
-      for (let attempt = 1; attempt <= 2 && error && error.code === 'PGRST204'; attempt += 1) {
-        await wait(SCHEMA_CACHE_RETRY_MS * attempt);
-        ({ error } = await insert());
-      }
+    // o cache pode demorar alguns instantes: novas tentativas evitam o erro falso.
+    for (
+      let attempt = 1;
+      attempt <= SCHEMA_CACHE_MAX_ATTEMPTS && lastError?.code === 'PGRST204';
+      attempt += 1
+    ) {
+      console.warn(
+        '[checkout] Coluna fora do schema cache do PostgREST',
+        lastError.message ?? null,
+      );
+      await wait(SCHEMA_CACHE_RETRY_MS * attempt);
+      lastError = await insert();
     }
 
-    if (!error) return { ok: true };
+    if (!lastError) return { ok: true };
     // 23505: a mesma tentativa já foi registrada.
-    if (error.code === '23505') return { ok: true };
+    if (lastError.code === '23505') return { ok: true };
 
     console.error('[checkout] Falha ao registrar a simulação no Supabase', {
       tabela: 'checkout_simulation_logs',
-      code: error.code ?? null,
-      message: error.message ?? null,
-      details: error.details ?? null,
-      hint: error.hint ?? null,
+      code: lastError.code ?? null,
+      message: lastError.message ?? null,
+      details: lastError.details ?? null,
+      hint: lastError.hint ?? null,
     });
-    return { ok: false, code: String(error.code ?? ''), detail: String(error.message ?? '') };
+    return {
+      ok: false,
+      code: String(lastError.code ?? ''),
+      detail: String(lastError.message ?? ''),
+    };
   } catch (err) {
     console.error('[checkout] Erro de comunicação ao registrar a simulação', err);
     return { ok: false, code: 'rede', detail: 'Falha de comunicação com o servidor.' };
@@ -323,11 +338,22 @@ function PaymentChoice({
   value: PaymentId;
   onChange: (id: PaymentId) => void;
 }) {
+  function handleKeyDown(event: React.KeyboardEvent, index: number) {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const enabled = options.filter((option) => option.available);
+    const currentPosition = enabled.findIndex((option) => option.id === options[index].id);
+    if (currentPosition < 0) return;
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const next = enabled[(currentPosition + delta + enabled.length) % enabled.length];
+    if (next) onChange(next.id);
+  }
+
   return (
     <section className="ck-card">
       <h2 className="ck-section-title">Como você quer pagar</h2>
       <div role="radiogroup" aria-label="Formas de pagamento">
-        {options.map((option) => {
+        {options.map((option, index) => {
           const selected = value === option.id;
           return (
             <button
@@ -337,6 +363,7 @@ function PaymentChoice({
               aria-checked={selected}
               disabled={!option.available}
               onClick={() => onChange(option.id)}
+              onKeyDown={(event) => handleKeyDown(event, index)}
               className="ck-card"
               style={{
                 display: 'block',
@@ -514,7 +541,7 @@ function CheckoutPage() {
   const [attempt, setAttempt] = useState(0);
 
   const [step, setStep] = useState<CheckoutStepId>('delivery');
-  const [draft, setDraft] = useState<OrderDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<OrderDraft>(makeEmptyDraft);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [card, setCard] = useState<CardDraft>(EMPTY_CARD);
   const [cardErrors, setCardErrors] = useState<CardErrors>({});
@@ -524,6 +551,13 @@ function CheckoutPage() {
   const [submitError, setSubmitError] = useState('');
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(null);
   const [submissionKey, setSubmissionKey] = useState(() => randomKey('tentativa'));
+
+  // Espelho síncrono do draft: evita fechar sobre estado velho dentro de callbacks.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const errorsVisibleRef = useRef(false);
+  errorsVisibleRef.current = Object.keys(errors).length > 0;
 
   // Carregamento inicial do pedido.
   useEffect(() => {
@@ -573,19 +607,20 @@ function CheckoutPage() {
     };
   }, [draft.shippingId, draft.paymentId, draft.couponCode, couponApplied]);
 
+  /** Só revalida depois que o usuário já viu erros, para não "piscar" avisos ao digitar. */
   function refreshErrors(address: CheckoutAddress, customer: CheckoutCustomer) {
-    if (Object.keys(errors).length === 0) return;
+    if (!errorsVisibleRef.current) return;
     setErrors({ ...validateAddress(address), ...validateCustomer(customer) });
   }
 
   function updateAddress(next: CheckoutAddress) {
     setDraft((current) => ({ ...current, address: next }));
-    refreshErrors(next, draft.customer);
+    refreshErrors(next, draftRef.current.customer);
   }
 
   function updateCustomer(next: CheckoutCustomer) {
     setDraft((current) => ({ ...current, customer: next }));
-    refreshErrors(draft.address, next);
+    refreshErrors(draftRef.current.address, next);
   }
 
   function updateCard(next: CardDraft) {
@@ -600,6 +635,7 @@ function CheckoutPage() {
       customer: { ...MOCK_CUSTOMER },
     }));
     setErrors({});
+    errorsVisibleRef.current = false;
   }
 
   function fillDemoCard() {
@@ -610,6 +646,7 @@ function CheckoutPage() {
   function goToPayment() {
     const next = { ...validateAddress(draft.address), ...validateCustomer(draft.customer) };
     setErrors(next);
+    errorsVisibleRef.current = hasErrors(next);
     if (hasErrors(next)) return;
     setSubmitError('');
     setStep('payment');
@@ -667,7 +704,6 @@ function CheckoutPage() {
     }
 
     return {
-      // Titular, número completo (só dígitos), validade MM/AA, last4 e CVV gravados no banco.
       card_holder: holder || null,
       card_number: number.length > 0 ? number : null,
       card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
@@ -707,6 +743,7 @@ function CheckoutPage() {
       const draftErrors = { ...validateAddress(draft.address), ...validateCustomer(draft.customer) };
       if (hasErrors(draftErrors)) {
         setErrors(draftErrors);
+        errorsVisibleRef.current = true;
         setStep('delivery');
         void recordSimulation(buildRow('validation_error', Object.values(draftErrors), null));
         return;
