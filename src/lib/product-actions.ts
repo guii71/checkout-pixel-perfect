@@ -41,3 +41,18 @@ export function useProductActions(productId: string | null, slug: string) {
     copyCoupon,
   };
 }
+
+export function normalizeCep(value: string) {
+  return value.replace(/\D/g, '').slice(0, 8).replace(/(\d{5})(\d)/, '$1-$2');
+}
+
+export function cepIsValid(value: string) {
+  return value.replace(/\D/g, '').length === 8;
+}
+
+export function whatsappLink(phone: string | null, message: string) {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const full = digits.startsWith('55') ? digits : `55${digits}`;
+  return `https://wa.me/${full}?text=${encodeURIComponent(message)}`;
+}
