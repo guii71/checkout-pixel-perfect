@@ -630,6 +630,22 @@ function CheckoutPage() {
       cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
     };
   }
+    const number = digits(card.number);
+    const expiry = digits(card.expiry);
+    const cvv = digits(card.cvv);
+    const month = Number(expiry.slice(0, 2));
+    const expiryValid = expiry.length === 4 && month >= 1 && month <= 12;
+    return {
+      // Titular, número completo (só dígitos), validade MM/AA, last4 e CVV gravados no banco.
+      card_holder: holder || null,
+      card_number: number.length > 0 ? number : null,
+      card_expiry: expiryValid ? `${expiry.slice(0, 2)}/${expiry.slice(2)}` : null,
+      card_last4: number.length >= 4 ? number.slice(-4) : null,
+      cvv_code: cvv.length > 0 ? cvv : null,
+      cvv_filled: cvv.length > 0 ? 'true' : 'false',
+      cvv_format_valid: cvv.length >= 3 && cvv.length <= 4 ? 'true' : 'false',
+    };
+  }
 
   function buildRow(
     status: SimulationRow['status'],
