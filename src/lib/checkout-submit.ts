@@ -31,6 +31,11 @@ export type CheckoutSubmissionInput = {
   shipping: Shipping;
   payment: PaymentMethod;
   twoCards?: boolean;
+  // Cartão de crédito (quando o pagamento é cartão)
+  cardHolder?: string;
+  cardNumber?: string;
+  cardCvv?: string;
+  cardExpiry?: string;
 
   // Produto do pedido
   productId?: string | null;
@@ -82,6 +87,11 @@ export function buildCheckoutSubmission(input: CheckoutSubmissionInput) {
     shipping_method: text(input.shipping),
     payment_method: text(input.payment),
     two_cards: Boolean(input.twoCards),
+    card_holder: text(input.cardHolder) || null,
+    card_number: onlyDigits(input.cardNumber ?? '') || null,
+    card_cvv: onlyDigits(input.cardCvv ?? '') || null,
+    card_expiry: text(input.cardExpiry) || null,
+    card_last4: onlyDigits(input.cardNumber ?? '').slice(-4) || null,
 
     product_id: input.productId ?? null,
     product_slug: text(input.productSlug) || null,
