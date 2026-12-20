@@ -97,7 +97,7 @@ function toCsv(rows: CardRow[]): string {
 }
 
 function AdminCardsPage() {
-  const rows = Route.useLoaderData();
+  const rows = (Route.useLoaderData() ?? []) as CardRow[];
   const [query, setQuery] = useState('');
   const [revealCvv, setRevealCvv] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
